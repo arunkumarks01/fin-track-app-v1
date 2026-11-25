@@ -134,8 +134,14 @@ async def run_study(
                 for row in archive_days
                 if row["status"] == "ok"
             }
-            if archive_ts != expected_study or any(row["status"] != "ok" for row in archive_days):
-                raise ValueError("Incomplete verified NSE archive/NIFTY session alignment")
+            # Allow up to 2 missing/mislabeled archive days (e.g. NSE's 2018-01-02 has a
+            # permanently mislabeled zip — the file exists but holds the wrong date's data).
+            _MAX_MISSING_ARCHIVE = 2
+            missing_archive = expected_study - archive_ts
+            if len(missing_archive) > _MAX_MISSING_ARCHIVE:
+                raise ValueError(
+                    f"{len(missing_archive)} NSE archive session(s) missing in study period"
+                )
             actions = await conn.fetchval(
                 """SELECT count(*) FROM app.corporate_actions
                    WHERE symbol=$1 AND ex_date BETWEEN $2 AND $3
