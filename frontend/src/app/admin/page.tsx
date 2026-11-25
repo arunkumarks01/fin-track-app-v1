@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { HealthPanel } from "../health-panel";
 import { IngestPanel } from "../ingest-panel";
 import { AdjustmentsPanel } from "./adjustments-panel";
+import { BacktestPanel } from "./backtest-panel";
 import { IntradayPanel } from "./intraday-panel";
 import { FoPanel } from "./fo-panel";
 import { JobsPanel, QualityPanel } from "./jobs-panel";
@@ -65,6 +66,9 @@ export default function AdminPage() {
       </Section>
       <Section title="Live ticks and option chains (slice 1d)">
         <TicksPanel />
+      </Section>
+      <Section title="Backtest runner">
+        <BacktestPanel />
       </Section>
       <Section title="Data quality">
         <QualityPanel />

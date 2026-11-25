@@ -7,6 +7,7 @@ from datetime import date, datetime
 from fractions import Fraction
 
 from app.analytics.indicators import Bar as DailyBar
+from app.backtest.plan import EntryPlan
 from app.backtest.replay import Fill, Replay
 from app.backtest.signals import Signal
 from app.backtest.strategies import DailyLongSpec
@@ -16,6 +17,8 @@ from app.sandbox.exits import detect_exit
 from app.sandbox.model import Bar, Instruction, adverse_price, fees, sold_cost
 from app.sandbox.parameters import PaperParameters
 from app.sandbox.trailing import calculate_trailing_sl
+
+_LAKH_PAISA = 10_000_000  # ₹1,00,000 in paisa
 
 
 def run_daily_long(
@@ -27,25 +30,31 @@ def run_daily_long(
     capital_paisa: int,
     quantity: int,
     config: PaperParameters,
+    *,
+    entry_plans: dict[int, EntryPlan] | None = None,
+    atr_series: dict[int, int] | None = None,
 ) -> Replay:
-    """Fixed share requests; no pyramiding, borrowing or final forced liquidation.
+    """Daily-long execution; v1 uses fixed quantity + bps stop/target, v2 derives all from ATR.
 
     Entry follows a signal at the *previous* final close. Stops/targets are active on
-    entry day; stop wins an ambiguous OHLC double touch. Trails earned from today's high
-    take effect tomorrow. After N completed holding sessions the time exit is at the next
-    open. A partial protective exit latches liquidation of the remainder at following opens.
-    The daily volume participation budget is shared by both sides. Market slippage is
-    adverse from the known open/trigger and is never improved using a future high/low.
+    entry day; stop wins an ambiguous OHLC double touch. v2 trail activates at 1R profit
+    and uses ATR*2 from highest; v1 trail applies from first session. Trails earned from
+    today's high take effect tomorrow. After N completed holding sessions the time exit is
+    at the next open. A partial protective exit latches liquidation of the remainder at
+    following opens. The daily volume participation budget is shared by both sides. Market
+    slippage is adverse from the known open/trigger and is never improved using a future
+    high/low.
     """
-    if capital_paisa <= 0 or not 1 <= quantity <= 1_000_000:
+    is_v2 = spec.capital_per_trade_paisa > 0 or spec.stop_lookback_bars > 0
+    if capital_paisa <= 0:
+        raise ValueError("Positive capital required")
+    if not is_v2 and not 1 <= quantity <= 1_000_000:
         raise ValueError("Positive capital and quantity up to 1,000,000 required")
-    if not 0 < spec.stop_loss_bps < BPS or spec.max_holding_sessions < 1:
+    if spec.stop_lookback_bars == 0 and (not 0 < spec.stop_loss_bps < BPS):
+        raise ValueError("Invalid strategy risk parameters: stop_loss_bps required for v1")
+    if spec.max_holding_sessions < 1:
         raise ValueError("Invalid strategy risk parameters")
-    matched = {
-        s.timestamp
-        for s in signals
-        if (s.strategy_id, s.revision) == (spec.strategy_id, spec.revision)
-    }
+    matched = {s.timestamp for s in signals if s.strategy_id == spec.strategy_id}
     cash, held, cost = capital_paisa, 0, 0
     curve, days, fills = [cash], [], []
     pending = False
@@ -55,6 +64,11 @@ def run_daily_long(
     stop, highest, holding = 0, 0, 0
     liquidation: str | None = None
     previous = 0
+    signal_ts = 0
+    # v2 trail state
+    entry_price_v2 = 0
+    one_r_v2 = 0
+    trail_active_v2 = False
     for daily in bars:
         if daily.t <= previous:
             raise ValueError("Bars must be strictly chronological and unique")
@@ -69,29 +83,48 @@ def run_daily_long(
             continue
         budget = bar.volume * config.volume_bps // BPS
         if pending and not held:
-            price = adverse_price(bar.open, "buy", config)
-            amount = min(quantity, budget)
-            charge = sum(fees(price * amount, "buy", config).values())
-            if amount and price * amount + charge <= cash:
-                cash -= price * amount + charge
-                held, cost = amount, price * amount + charge
-                budget -= amount
-                fills.append(Fill(day, "buy", amount, price, charge, None, "signal"))
-                stop = max(1, price * (BPS - spec.stop_loss_bps) // BPS)
-                target = (price * (BPS + spec.target_bps) + BPS - 1) // BPS
-                entry = Instruction(
-                    symbol=symbol,
-                    side="buy",
-                    kind="market",
-                    quantity=amount,
-                    risk_stop_paisa=stop,
-                    risk_target_paisa=target,
-                )
-                highest, holding, liquidation = price, 0, None
-            else:
-                amount = 0
-            if amount < quantity:
+            plan_v2 = (entry_plans.get(signal_ts) if entry_plans else None) if is_v2 else None
+            if is_v2 and plan_v2 is None:
+                # ATR data not ready for this signal; skip
                 expired += 1
+            else:
+                price = adverse_price(bar.open, "buy", config)
+                qty = max(1, spec.capital_per_trade_paisa // price) if is_v2 else quantity
+                amount = min(qty, budget)
+                charge = sum(fees(price * amount, "buy", config).values())
+                if amount and price * amount + charge <= cash:
+                    cash -= price * amount + charge
+                    held, cost = amount, price * amount + charge
+                    budget -= amount
+                    fills.append(Fill(day, "buy", amount, price, charge, None, "signal"))
+                    if is_v2 and plan_v2 is not None:
+                        stop = plan_v2.stop_paisa
+                        if stop >= price:
+                            # plan stop above/at entry (gap-up); revert to safe 1% bps floor
+                            stop = max(1, price * 9900 // BPS)
+                        one_r = price - stop
+                        min_target = price + 2 * one_r
+                        above = [r for r in plan_v2.resistance_candidates if r >= min_target]
+                        target = above[0] if above else min_target
+                        entry_price_v2 = price
+                        one_r_v2 = one_r
+                        trail_active_v2 = False
+                    else:
+                        stop = max(1, price * (BPS - spec.stop_loss_bps) // BPS)
+                        target = (price * (BPS + spec.target_bps) + BPS - 1) // BPS
+                    entry = Instruction(
+                        symbol=symbol,
+                        side="buy",
+                        kind="market",
+                        quantity=amount,
+                        risk_stop_paisa=stop,
+                        risk_target_paisa=target,
+                    )
+                    highest, holding, liquidation = price, 0, None
+                else:
+                    amount = 0
+                if amount < qty:
+                    expired += 1
         if held and entry is not None:
             reason, base = liquidation, bar.open
             if reason is None and holding >= spec.max_holding_sessions:
@@ -115,14 +148,31 @@ def run_daily_long(
             if held:
                 holding += 1
                 highest = max(highest, bar.high)
-                candidate = calculate_trailing_sl(True, highest, 0, spec.trailing_stop_bps, 0)
-                stop = max(stop, candidate or stop)
+                if is_v2:
+                    # 1R-activated ATR trail: activates at first close >= entry + 1R
+                    at_one_r = one_r_v2 > 0 and bar.close >= entry_price_v2 + one_r_v2
+                    if not trail_active_v2 and at_one_r:
+                        trail_active_v2 = True
+                    if trail_active_v2 and atr_series:
+                        atr_today = atr_series.get(daily.t, 0)
+                        if atr_today > 0:
+                            stop = max(stop, highest - 2 * atr_today)
+                elif spec.trailing_stop_bps:
+                    candidate = calculate_trailing_sl(True, highest, 0, spec.trailing_stop_bps, 0)
+                    stop = max(stop, candidate or stop)
+        if held == 0:
+            entry_price_v2 = 0
+            one_r_v2 = 0
+            trail_active_v2 = False
         equity = cash + held * bar.close
         curve.append(equity)
         days.append(day)
         peak = max(peak, equity)
         drawdown = max(drawdown, Fraction(peak - equity, peak))
-        pending = daily.t in matched and held == 0
+        new_pending = daily.t in matched and held == 0
+        if new_pending:
+            signal_ts = daily.t
+        pending = new_pending
     if not days:
         raise ValueError("No execution sessions in requested range")
     return Replay(

@@ -209,7 +209,16 @@ async def store_participants(
             ON CONFLICT (trade_date, kind, client_type) DO NOTHING""",  # noqa: S608 — fixed names
         [(r.trade_date, r.kind, r.client_type, *r.values) for r in parsed.rows],
     )
-    detail = json.dumps({"nse_total_gap_contracts": parsed.total_gap}) if parsed.total_gap else None
+    detail_parts: dict[str, Any] = {}
+    if parsed.total_gap:
+        detail_parts["nse_total_gap_contracts"] = parsed.total_gap
+    if parsed.fractional_rounded:
+        detail_parts["fractional_rounded"] = True
+    if parsed.max_row_total_gap:
+        detail_parts["nse_row_total_gap_contracts"] = parsed.max_row_total_gap
+    if parsed.title_missing:
+        detail_parts["title_missing"] = True
+    detail = json.dumps(detail_parts) if detail_parts else None
     await _ledger(conn, dataset, d, "ok", now, detail, len(parsed.rows))
     return len(parsed.rows), parsed.total_gap
 

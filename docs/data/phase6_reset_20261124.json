@@ -1,0 +1,49 @@
+{
+  "date_ist": "2026-11-24",
+  "action": "User-requested removal of the original fixed-percentage baseline backtest cohort",
+  "deleted_run_ids": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20
+  ],
+  "deleted_child_rows": {
+    "backtest_fills": 269,
+    "backtest_equity": 9380,
+    "backtest_metrics": 20
+  },
+  "remaining_runs_after_removal": 0,
+  "scope": "Only the 20 original production backtest runs and their dependent result rows; not automated tests or source market data",
+  "comparison_status": "Withdrawn; previous forward-paper candidate suggestions no longer current",
+  "rerun_status": "Waiting for user agreement on exact versioned exit rules and context coverage",
+  "confirmed_preferences": {
+    "fixed_quantity": 10,
+    "risk_budget_position_sizing": false,
+    "capture_historical_beta": true,
+    "capture_historical_price_position": true,
+    "capture_historical_pe": true
+  },
+  "constraints": [
+    "PAPER_MODE=true",
+    "No real broker orders or Telegram messages",
+    "Destructive automated tests use only the dedicated _test database",
+    "Applied migration checksums must not change"
+  ],
+  "history": "Prior Git commits remain as source history; this receipt does not claim forensic erasure of historical commits"
+}

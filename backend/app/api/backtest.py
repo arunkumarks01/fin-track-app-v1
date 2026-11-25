@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.backtest.monthly import monthly_pnl
 from app.backtest.service import run_study
 from app.backtest.strategies import DAILY_LONG_BASELINES
 
@@ -23,7 +24,8 @@ class StudyInput(BaseModel):
     start_day: date
     end_day: date
     capital_paisa: int = Field(gt=0, le=10**12, strict=True)
-    quantity: int = Field(ge=1, le=1_000_000, strict=True)
+    # 0 = derive from capital_per_trade_paisa (v2 specs only); v1 specs require >= 1
+    quantity: int = Field(ge=0, le=1_000_000, strict=True)
 
 
 def decode(row: Any) -> dict[str, Any]:
@@ -51,6 +53,33 @@ async def runs(request: Request, limit: int = Query(default=50, ge=1, le=200)) -
             limit,
         )
     return {"runs": [decode(row) for row in rows]}
+
+
+@router.get("/summary")
+async def summary(request: Request) -> dict[str, Any]:
+    """Latest completed run per (symbol, strategy, revision) with full metrics."""
+    async with request.app.state.pool.acquire() as conn:
+        rows = await conn.fetch(
+            """SELECT DISTINCT ON (r.symbol, r.strategy_id, r.strategy_revision)
+                      r.id, r.symbol, r.strategy_id, r.strategy_revision,
+                      r.start_day, r.end_day, r.capital_paisa,
+                      m.net_paisa, m.closed_trades, m.wins, m.losses,
+                      m.max_drawdown_numerator, m.max_drawdown_denominator,
+                      m.gross_profit_paisa, m.gross_loss_paisa
+               FROM app.backtest_runs r
+               JOIN app.backtest_metrics m ON m.run_id = r.id
+               WHERE r.status = 'completed'
+               ORDER BY r.symbol, r.strategy_id, r.strategy_revision, r.id DESC"""
+        )
+    return {"runs": [decode(row) for row in rows]}
+
+
+@router.get("/monthly")
+async def monthly(request: Request) -> dict[str, Any]:
+    """Monthly realized P&L per strategy, all completed v2 runs."""
+    async with request.app.state.pool.acquire() as conn:
+        rows = await monthly_pnl(conn)
+    return {"rows": rows}
 
 
 @router.get("/runs/{run_id}")

@@ -155,9 +155,42 @@ def test_participants_accept_exact_grouped_whole_counts_without_rounding() -> No
     expected = parse_participants(VOL_2015, day, "volume")
     grouped = VOL_2015.replace("290814,253340,399112", '"2,90,814.00","253,340.0",399112')
     assert parse_participants(grouped, day, "volume") == expected
-    for value in ('"2,90,814.01"', '"29,08,14.00"', '"2,90,814e0"'):
+    for value in ('"29,08,14.00"', '"2,90,814e0"'):
         with pytest.raises(NseArchiveError, match="not whole numbers"):
             parse_participants(VOL_2015.replace("290814", value, 1), day, "volume")
+
+
+def test_participants_round_fractional_counts_and_flag_them() -> None:
+    # Early NSE files (2015-2019) published genuine decimal contract counts; we round and flag.
+    day = date(2015, 1, 5)
+    rounded = parse_participants(VOL_2015.replace("290814", '"2,90,814.01"', 1), day, "volume")
+    assert rounded.fractional_rounded is True
+    assert rounded.rows[0].values[0] == 290814  # Client fut_idx_long: 290814.01 → 290814
+
+
+def test_participants_repair_nse_row_total_formula_bug() -> None:
+    # NSE occasionally omits one component column from the printed row total (cols 12-13).
+    # The parser always recomputes cols 12-13 from components and records the largest gap.
+    day = date(2015, 1, 5)
+    # Corrupt Client's printed total_long by -40, keeping all component fields intact.
+    bugged = VOL_2015.replace(
+        "Client,290814,253340,399112,404158,797749,897288,794329,884053,92893,37789,86236,35824,2515645,2457940",
+        "Client,290814,253340,399112,404158,797749,897288,794329,884053,92893,37789,86236,35824,2515605,2457940",
+    )
+    parsed = parse_participants(bugged, day, "volume")
+    assert parsed.max_row_total_gap == 40
+    assert parsed.rows[0].values[12] == 2515645  # recomputed from components
+    assert parsed.rows[0].values[13] == 2457940  # unchanged (short total was correct)
+
+
+def test_participants_accept_file_with_missing_title_row() -> None:
+    # 2018-06-13: file has no title row; the URL-encoded date is taken as authoritative.
+    day = date(2015, 1, 5)
+    lines = VOL_2015.splitlines(keepends=True)
+    no_title = "".join(lines[1:])  # strip the title row
+    parsed = parse_participants(no_title, day, "volume")
+    assert parsed.title_missing is True
+    assert len(parsed.rows) == 4
 
 
 def test_nse_2019_12_12_grouped_open_interest() -> None:
@@ -225,7 +258,9 @@ def test_participant_totals_that_dont_add_up_fail_the_whole_file() -> None:
     bad_total = VOL_2015.replace("TOTAL,459985", "TOTAL,459995")  # off by 10
     with pytest.raises(NseArchiveError, match="TOTAL"):
         parse_participants(bad_total, date(2015, 1, 5), "volume", tolerance=2)
-    bad_row = VOL_2015.replace("FII,27240,", "FII,27250,")  # its own total now off by 10
+    bad_row = VOL_2015.replace(
+        "FII,27240,", "FII,27250,"
+    )  # component off by 10 → TOTAL check catches it
     with pytest.raises(NseArchiveError, match="add up"):
         parse_participants(bad_row, date(2015, 1, 5), "volume", tolerance=2)
 

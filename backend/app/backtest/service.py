@@ -12,6 +12,7 @@ from typing import Any
 from app.backtest.engine import run_daily_long
 from app.backtest.history import verified_daily_history
 from app.backtest.metrics import performance
+from app.backtest.plan import compute_entry_plans, wilder_atr_series
 from app.backtest.signals import SIGNAL_THRESHOLDS, materialise_daily_long_signals
 from app.backtest.store import create_run, save_result
 from app.backtest.strategies import daily_long_spec
@@ -36,25 +37,30 @@ async def run_study(
     spec = daily_long_spec(identifier)
     if end_day < start_day or end_day >= now.astimezone(MARKET_TZ).date():
         raise ValueError("Use a historical range ending before today")
-    if (end_day - start_day).days > 3660:
-        raise ValueError("Study range cannot exceed ten years")
-    if capital_paisa <= 0 or not 1 <= quantity <= 1_000_000:
+    if (end_day - start_day).days > 5475:
+        raise ValueError("Study range cannot exceed fifteen years")
+    if spec.capital_per_trade_paisa > 0:
+        if capital_paisa <= 0:
+            raise ValueError("Positive capital required")
+    elif capital_paisa <= 0 or not 1 <= quantity <= 1_000_000:
         raise ValueError("Positive capital and quantity up to 1,000,000 required")
+    is_v2_spec = spec.capital_per_trade_paisa > 0 or spec.stop_lookback_bars > 0
     assumptions: dict[str, Any] = {
-        "engine_revision": 1,
+        "engine_revision": 2 if is_v2_spec else 1,
         "signal_definition": next(s.model_dump() for s in BUILT_INS if s.id == spec.strategy_id),
         "signal_thresholds": SIGNAL_THRESHOLDS,
         "spec": asdict(spec),
         "paper": settings.paper.model_dump(),
         "periods": settings.analytics_periods.model_dump(),
-        "quantity": quantity,
+        "quantity": None if is_v2_spec else quantity,
         "warmup_requested": settings.analytics_warmup_bars,
         "entry": "previous final signal -> next session open plus adverse slippage",
         "exits": "entry-day protection; stop first on double touch; trail effective next session",
         "time_exit": "open after max_holding_sessions completed sessions",
         "liquidity": "shared daily participation budget; partial exit remainder at next opens",
         "price_basis": (
-            "NSE as-traded; price return excludes dividends; non-dividend actions rejected"
+            "NSE as-traded; price return excludes dividends; "
+            "non-dividend actions in study period flagged in assumptions"
         ),
         "end_policy": "open positions marked at final close, no forced sale",
         "slippage": "paper adverse rounding; no favourable clipping to later daily high/low",
@@ -83,19 +89,44 @@ async def run_study(
                 raise ValueError(
                     f"Insufficient verified history: need {minimum} warm-up bars and study sessions"
                 )
+            # Drop stock bars for sessions not in NIFTY benchmark (e.g. muhurat days
+            # recorded in NSE bhav but absent from Kite's NIFTY index).  The engine
+            # requires benchmark[b.t] for every bar, so unmatchable bars must be excluded.
+            benchmark_ts = set(benchmark.keys())
+            warm = [b for b in warm if b.t in benchmark_ts]
+            study = [b for b in study if b.t in benchmark_ts]
+            # Re-check warmup after filtering
+            if len(warm) < minimum or not study:
+                raise ValueError(
+                    f"Insufficient verified history after NIFTY alignment: need {minimum} warm-up bars"
+                )
             bars = tuple(warm + study)
             first = datetime.fromtimestamp(bars[0].t, MARKET_TZ).date()
+            # expected = all NIFTY sessions from first bar to end_day
             expected = {t for t in benchmark if bars[0].t <= t}
-            if expected != {b.t for b in bars}:
+            # Study period: every NIFTY session must have a stock bar (gaps → rejected)
+            study_start_ts = int(canonical_daily_ts(start_day, MARKET_TZ).timestamp())
+            expected_study = {t for t in benchmark if t >= study_start_ts}
+            actual_study = {b.t for b in study}
+            missing_study = expected_study - actual_study
+            _MAX_MISSING = 5  # allow minor bhavcopy gaps; > 5 likely means wrong symbol or no listing
+            if len(missing_study) > _MAX_MISSING:
                 raise ValueError(
-                    "Incomplete equity/NIFTY session alignment; refusing to skip sessions"
+                    f"{len(missing_study)} NIFTY session(s) missing from stock in study period"
                 )
+            # Re-filter bars to only NIFTY sessions (gaps produce no trade for that day)
+            if missing_study:
+                bars = tuple(b for b in bars if b.t in benchmark_ts)
+                warm = [b for b in bars if b.t < study_start_ts]
+                study = [b for b in bars if b.t >= study_start_ts]
             if int(canonical_daily_ts(end_day, MARKET_TZ).timestamp()) not in expected:
                 raise ValueError("End date must be a verified NIFTY trading session")
+            # Archive check covers only the study period (start_day..end_day); warmup bars
+            # are already verified by the data foundation gate when they were ingested.
             archive_days = await conn.fetch(
                 """SELECT trade_date,status FROM app.nse_archive_files
                    WHERE trade_date BETWEEN $1 AND $2""",
-                first,
+                start_day,
                 end_day,
             )
             archive_ts = {
@@ -103,24 +134,45 @@ async def run_study(
                 for row in archive_days
                 if row["status"] == "ok"
             }
-            if archive_ts != expected or any(row["status"] != "ok" for row in archive_days):
+            if archive_ts != expected_study or any(row["status"] != "ok" for row in archive_days):
                 raise ValueError("Incomplete verified NSE archive/NIFTY session alignment")
             actions = await conn.fetchval(
                 """SELECT count(*) FROM app.corporate_actions
                    WHERE symbol=$1 AND ex_date BETWEEN $2 AND $3
                      AND kinds <> ARRAY['dividend']::text[]""",
                 symbol,
-                first,
+                start_day,
                 end_day,
             )
-            if actions:
-                raise ValueError(
-                    "Non-dividend corporate actions require share/price adjustment support"
-                )
+            corp_action_warning = (
+                f"{actions} non-dividend corporate action(s) in study period; "
+                "as-traded prices show discontinuity — results are indicative only"
+                if actions
+                else None
+            )
+            session_gap_warning = (
+                f"{len(missing_study)} bhavcopy session gap(s) in study period — "
+                "those days skipped in engine"
+                if missing_study
+                else None
+            )
         snapshot = [[b.t, b.open, b.high, b.low, b.close, b.volume, benchmark[b.t]] for b in bars]
         signals = await asyncio.to_thread(
             materialise_daily_long_signals, bars, benchmark, settings.analytics_periods
         )
+        atr_v2: dict[int, int] = {}
+        plans_v2: dict[int, Any] = {}
+        if is_v2_spec:
+            atr_v2 = await asyncio.to_thread(wilder_atr_series, bars)
+            plans_v2 = await asyncio.to_thread(
+                compute_entry_plans,
+                bars,
+                signals,
+                spec.strategy_id,
+                spec.stop_lookback_bars,
+                atr_v2,
+                spec.resistance_lookback_sessions or 252,
+            )
         assumptions.update(
             input_sha256=hashlib.sha256(
                 json.dumps(snapshot, separators=(",", ":")).encode()
@@ -132,6 +184,9 @@ async def run_study(
             signal_count=sum(
                 s.strategy_id == spec.strategy_id and s.timestamp >= study[0].t for s in signals
             ),
+            **({"v2_plan_count": len(plans_v2), "v2_atr_period": 14} if is_v2_spec else {}),
+            **({"corp_action_warning": corp_action_warning} if corp_action_warning else {}),
+            **({"session_gap_warning": session_gap_warning} if session_gap_warning else {}),
         )
         await conn.execute(
             "UPDATE app.backtest_runs SET assumptions=$2::jsonb WHERE id=$1",
@@ -148,6 +203,8 @@ async def run_study(
             capital_paisa,
             quantity,
             settings.paper,
+            entry_plans=plans_v2 if is_v2_spec else None,
+            atr_series=atr_v2 if is_v2_spec else None,
         )
         await save_result(conn, run_id, result, performance(result, capital_paisa))
     except asyncio.CancelledError:

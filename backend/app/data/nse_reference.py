@@ -172,10 +172,16 @@ _PREFIX_YEAR = re.compile(r"^,\s*(\d{4})(?=Participant wise\b)", re.IGNORECASE)
 @dataclass(frozen=True)
 class ParticipantFile:
     rows: list[ParticipantRow]
-    # largest |participants' sum - NSE's own total| over every column and row check, in
-    # contracts. NSE's OI files are often off by 1-2 (measured 2026-11-21: 16 of 40 sampled OI
-    # days; volume files exact). Stored as given; the gap is recorded, never hidden.
+    # largest mismatch in TOTAL row component check (cols 0-11); NSE's OI files are often off
+    # by 1-2 contracts (measured 2026-11-21: 16 of 40 sampled OI days; volume files exact).
+    # Stored as given; the gap is recorded, never hidden.
     total_gap: int
+    # any cell had a non-zero fractional part that was rounded to the nearest integer
+    fractional_rounded: bool = False
+    # largest mismatch: NSE's printed row total vs sum of its own component fields
+    max_row_total_gap: int = 0
+    # file had no title row; date taken from the requested date (URL-encoded)
+    title_missing: bool = False
 
 
 @dataclass(frozen=True)
@@ -187,53 +193,78 @@ class ParticipantRow:
 
 
 _WHOLE_CONTRACTS = re.compile(
-    r"(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,3}(?:,\d{2})+,\d{3})(?:\.0+)?\Z",
+    r"(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,3}(?:,\d{2})+,\d{3})(?:\.\d+)?\Z",
     re.ASCII,
 )
 
 
-def _participant_count(value: str) -> int:
-    """Parse an exact whole count, including NSE's quoted grouped .00 format."""
+def _participant_count(value: str) -> tuple[int, bool]:
+    """Parse a contract count, rounding any fractional value to the nearest integer.
+
+    Returns (rounded_value, was_fractional_rounded). Early NSE files (2015-2019) published
+    genuine decimal contract counts; we round and flag them rather than reject.
+    """
     if _WHOLE_CONTRACTS.fullmatch(value) is None:
-        raise ValueError("not an exact, formatted whole number")
-    return int(value.partition(".")[0].replace(",", ""))
+        raise ValueError("not an exact, formatted number")
+    d = Decimal(value.replace(",", ""))
+    rounded = int(d.to_integral_value(ROUND_HALF_UP))
+    return rounded, d != d.to_integral_value()
 
 
 def parse_participants(text: str, d: date, kind: str, tolerance: int = 0) -> ParticipantFile:
     """The four participant rows, or an error for the whole file (never a partial day).
-    Totals may differ from the legs / the TOTAL row by at most `tolerance` contracts."""
+
+    Component fields (cols 0-11) in the TOTAL row must match participant sums within
+    `tolerance` contracts. Row-level printed totals (cols 12-13) are always replaced with
+    the computed component sums; NSE occasionally omits a column from that formula.
+    Fractional contract counts (pre-2019 NSE practice) are rounded to the nearest integer.
+    Files missing a title row are accepted when the URL-encoded date is trusted.
+    """
     rows = [r for r in _csv_rows(text) if any(c.strip() for c in r)]
     if len(rows) < 2:
         raise NseArchiveError("participant file is empty")
-    # the title line is read raw: NSE sometimes double-quotes it (""…""), which makes a CSV
-    # reader split it at the comma inside "Nov 20, 2026"
-    first = next(ln for ln in text.splitlines() if ln.strip())
-    title = first.strip().rstrip(",").strip().strip('"')
-    # Some NSE titles repeat the year in a second CSV cell.
-    title = re.sub(r'(\b\d{4}),\s*"?(\d{4})"?$', lambda m: m[1] if m[1] == m[2] else m[0], title)
-    if _TITLE[kind] not in title.lower():
-        raise NseArchiveError(f"participant file is not {_TITLE[kind]}: {title[:80]!r}")
-    m = _AS_ON.search(title)
-    prefix_year = _PREFIX_YEAR.match(title)
-    year = m and m["year"]
-    if not year and prefix_year is not None:
-        year = prefix_year[1]
-    if m is None or year is None:
-        raise NseArchiveError(f"participant file title has no full date: {title[:140]!r}")
-    if prefix_year is not None and year != prefix_year[1]:
-        raise NseArchiveError(f"participant file title has conflicting years: {title[:140]!r}")
-    try:
-        got = datetime.strptime(f"{m['month']} {m['day']} {year}", "%b %d %Y").date()  # noqa: DTZ007
-    except ValueError as exc:
-        raise NseArchiveError(f"participant file date unreadable: {m.group(0)!r}") from exc
-    if got != d:
-        raise NseArchiveMislabeled(f"participant {kind} file for {d} is dated {got}")
-    header = tuple(c.strip() for c in rows[1] if c.strip())
+
+    # Detect missing title: first non-empty row is the column header, not a title.
+    # In that case the requested date `d` (from the URL) is taken as authoritative.
+    title_missing = bool(rows[0]) and rows[0][0].strip() == "Client Type"
+    header_row_idx = 0 if title_missing else 1
+
+    if not title_missing:
+        # the title line is read raw: NSE sometimes double-quotes it (""…""), which makes a
+        # CSV reader split it at the comma inside "Nov 20, 2026"
+        first = next(ln for ln in text.splitlines() if ln.strip())
+        title = first.strip().rstrip(",").strip().strip('"')
+        # Some NSE titles repeat the year in a second CSV cell.
+        title = re.sub(
+            r'(\b\d{4}),\s*"?(\d{4})"?$', lambda m: m[1] if m[1] == m[2] else m[0], title
+        )
+        if _TITLE[kind] not in title.lower():
+            raise NseArchiveError(f"participant file is not {_TITLE[kind]}: {title[:80]!r}")
+        m = _AS_ON.search(title)
+        prefix_year = _PREFIX_YEAR.match(title)
+        year = m and m["year"]
+        if not year and prefix_year is not None:
+            year = prefix_year[1]
+        if m is None or year is None:
+            raise NseArchiveError(f"participant file title has no full date: {title[:140]!r}")
+        if prefix_year is not None and year != prefix_year[1]:
+            raise NseArchiveError(f"participant file title has conflicting years: {title[:140]!r}")
+        try:
+            got = datetime.strptime(f"{m['month']} {m['day']} {year}", "%b %d %Y").date()  # noqa: DTZ007
+        except ValueError as exc:
+            raise NseArchiveError(f"participant file date unreadable: {m.group(0)!r}") from exc
+        if got != d:
+            raise NseArchiveMislabeled(f"participant {kind} file for {d} is dated {got}")
+
+    header = tuple(c.strip() for c in rows[header_row_idx] if c.strip())
     if header[:1] != ("Client Type",) or header[1:] != PARTICIPANT_COLUMNS:
         raise NseArchiveError(f"participant file columns changed: {header!r}")
+
     found: dict[str, tuple[int, ...]] = {}
-    worst = 0
-    for r in rows[2:]:
+    fractional_any = False
+    max_row_total_gap = 0
+
+    for r in rows[header_row_idx + 1 :]:
         cells = [c.strip() for c in r]
         while cells and not cells[-1]:
             cells.pop()
@@ -258,28 +289,48 @@ def parse_participants(text: str, d: date, kind: str, tolerance: int = 0) -> Par
         if len(cells) != 1 + len(FIELDS):
             raise NseArchiveError(f"participant row {who!r} has {len(cells) - 1} values")
         try:
-            vals = tuple(_participant_count(c) for c in cells[1:])
+            parsed_counts = [_participant_count(c) for c in cells[1:]]
         except ValueError as exc:
             raise NseArchiveError(f"participant row {who!r} is not whole numbers") from exc
-        if min(vals) < 0:
+        vals_list = [v for v, _ in parsed_counts]
+        fractional_any |= any(was_frac for _, was_frac in parsed_counts)
+        if min(vals_list) < 0:
             raise NseArchiveError(f"participant row {who!r} has a negative count")
-        gap = max(
-            abs(vals[12] - sum(vals[i] for i in _LONG)),
-            abs(vals[13] - sum(vals[i] for i in _SHORT)),
-        )
-        if gap > tolerance:
-            raise NseArchiveError(f"participant row {who!r}: totals don't add up (off by {gap})")
-        worst = max(worst, gap)
+        vals: tuple[int, ...] = tuple(vals_list)
+
+        # For participant rows (not TOTAL): always replace the printed row totals (cols 12-13)
+        # with the sum of the component fields (cols 0-11). NSE occasionally omits a column
+        # from their formula; the components are the ground truth.
+        if who != "TOTAL":
+            computed_long = sum(vals[i] for i in _LONG)
+            computed_short = sum(vals[i] for i in _SHORT)
+            row_gap = max(abs(vals[12] - computed_long), abs(vals[13] - computed_short))
+            if row_gap > 0:
+                vals = (*vals[:12], computed_long, computed_short)
+                max_row_total_gap = max(max_row_total_gap, row_gap)
+
         found[who] = vals
+
     missing = [c for c in (*CLIENT_TYPES, "TOTAL") if c not in found]
     if missing:
         raise NseArchiveError(f"participant file lacks rows: {missing}")
+
+    # Validate only the component fields (cols 0-11) of the TOTAL row against participant
+    # sums. Cols 12-13 (the TOTAL row's printed totals) may carry the same NSE formula bug
+    # as the participant rows and are excluded from this check.
     sums = tuple(sum(found[c][i] for c in CLIENT_TYPES) for i in range(len(FIELDS)))
-    gap = max(abs(a - b) for a, b in zip(sums, found["TOTAL"], strict=True))
+    gap = max(abs(sums[i] - found["TOTAL"][i]) for i in range(12))
     if gap > tolerance:
         raise NseArchiveError(f"participant rows don't add up to the file's TOTAL (off by {gap})")
+
     rows_out = [ParticipantRow(d, kind, c, found[c]) for c in CLIENT_TYPES]
-    return ParticipantFile(rows_out, max(worst, gap))
+    return ParticipantFile(
+        rows_out,
+        gap,
+        fractional_rounded=fractional_any,
+        max_row_total_gap=max_row_total_gap,
+        title_missing=title_missing,
+    )
 
 
 # --- bulk / block deals (content/equities/bulk.csv, block.csv) -------------------------------

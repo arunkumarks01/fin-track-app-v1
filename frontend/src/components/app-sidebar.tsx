@@ -41,6 +41,7 @@ const NAV = [
   { href: "/candidates", label: "Candidates", icon: ListFilter },
   { href: "/paper", label: "Paper trading", icon: BookOpen },
   { href: "/backtest", label: "Backtest results", icon: ChartNoAxesCombined },
+  { href: "/backtest/report", label: "Backtest report", icon: Gauge },
   { href: "/learn", label: "Learn", icon: GraduationCap },
 ];
 const SYSTEM = [{ href: "/admin", label: "Admin · Health", icon: ShieldCheck }];

@@ -54,12 +54,19 @@ Frontend checks distinguish failed/missing results from zero returns and reject 
 2026-11-24 validation: 529 offline backend tests and 180 `_test` integration tests passed;
 Ruff, formatting and strict mypy passed. Frontend lint, format, types, 114 tests and production
 builds locally and on the VPS staging release passed.
-Production evidence: 20 completed same-input studies (five specs × four symbols), with 800
-warm-up/469 study sessions each. All API results reconciled cash, holdings, closed outcomes,
-marked net and exact chronological drawdown from fills/equity. The committed JSON stores
-input and API-result fingerprints. Browser inspection covers real run selection, assumptions,
-fills and the equity curve; production backend/frontend endpoints return 200. This is historical
-software evidence, not live-market acceptance.
+The original 20 production baseline runs were exercised and reconciled, then explicitly
+removed on 2026-11-24 at the user's request. Their result artifact and forward-paper comparison
+are withdrawn; this historical execution evidence is not a current strategy result or
+acceptance of the proposed replacement rules. Automated software tests remain intact.
+Replacement-study validation is pending exact rule agreement and implementation. It must
+cover structural stop anchors and ATR rounding, past-only confirmed resistance, entry-open
+replanning/skip rules, delayed trailing activation/updates, fixed 10-share/cash/volume behavior,
+per-session and skipped-signal evidence, immutable plan/fill links and API/UI inspection.
+Point-in-time fixtures must prove that future bars, late announcements, later earnings releases
+and future restatements cannot change earlier decision context. Independently verify beta,
+price-position and valuation formulas, missing/stale/basis statuses and source/availability
+metadata. Missing P/E must remain missing; never use today's fundamentals in old trades.
+All destructive automated checks continue to use only the dedicated `_test` database.
 These checks do not close the P6 gate: broad-universe evidence, portfolio replay, walk-forward,
 full scanner/paper parity and live-market acceptance require separate evidence.
 - **P7 options:** payoff math validated; multi-leg fills + margin modeled.

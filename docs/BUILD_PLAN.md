@@ -146,8 +146,9 @@ missing equity/NIFTY/archive sessions, inadequate warm-up and non-dividend corpo
 Dividends are excluded (price returns); corporate-action position adjustment is pending.
 `python -m app.backtest --help` runs the five studies; bearer-protected `POST /api/backtest/runs`
 also executes one. Read APIs expose status, fills, daily equity and metrics; `/backtest` reads
-these actual results. Interrupted runs fail on process restart. Historical comparison evidence
-is recorded in `docs/data/phase6_daily_long_20261124.json`; no Phase 6 or live-market gate is implied.
+these actual results. Interrupted runs fail on process restart. The initial baseline comparison was
+withdrawn at the user's request on 2026-11-24 and its production results removed; no Phase 6
+or live-market gate is implied. Replacement runs wait for exact rule agreement.
 Portfolio replay, walk-forward validation and full scanner/paper parity remain outstanding.
 
 **Phase 6 first cohort.** The initial historical studies are the five daily long signals:
@@ -157,38 +158,101 @@ holding-session assumptions. These assumptions are research inputs, not calibrat
 results must record the exact strategy revision before they can be compared or promoted to
 forward paper testing.
 
-**First historical comparison — 2026-11-24.** Production ledger runs 1–20 completed:
-five v1 strategies × SBIN, ICICIBANK, ASIANPAINT and SUNPHARMA, 2025-01-01 through
-2026-11-20, 469 verified study sessions plus 800 warm-up bars per run. Each independent
-run starts with ₹1,00,000 and requests ten shares; fees use the recorded paper defaults.
-These are price returns excluding dividends and interest, with idle cash and different
-invested exposure by symbol. The table shows net marked return in rupees (closed trades).
+**Baseline reset — 2026-11-24 (user direction).** The original 20 fixed-percentage
+baseline runs (IDs 1–20), their 269 fills, 9,380 daily equity rows and 20 metric rows were
+removed from the production backtest ledger. The comparison JSON was removed from the current
+checkout and deployment evidence; its forward-paper candidate suggestions are withdrawn.
+The engine, automated software tests, verified source history, paper accounts, migrations and
+prior Git commits remain. This was an explicit result-data deletion, not a destructive test
+against the application database. The API now returns zero runs. Removal receipt:
+`docs/data/phase6_reset_20261124.json`.
 
-| Strategy | SBIN | ICICIBANK | ASIANPAINT | SUNPHARMA |
-|---|---:|---:|---:|---:|
-| 52-week breakout | +533.15 (4) | +448.66 (3, open) | −1,551.09 (1) | −955.38 (2) |
-| EMA 50/200 cross | +616.33 (1, open) | +109.06 (1) | +1,279.71 (3) | +852.35 (2, open) |
-| RSI bounce | +1,809.94 (6) | −354.77 (6) | +694.82 (8) | +1,180.06 (3) |
-| Bollinger squeeze | −294.29 (12) | −625.30 (10) | +3,825.86 (9, open) | −887.34 (8, open) |
-| Relative strength | +1,589.38 (13, open) | −1,889.70 (14) | −6,514.78 (14, open) | −2,224.54 (11) |
+**Confirmed replacement-study scope.** Keep 10 shares per entry, with no risk-budget-based
+position sizing for backtesting/paper studies. Preserve next-session-open eligibility and
+shared fee/slippage/cost accounting. Use 2025-01-01–2026-11-20 on the same four symbols first;
+broader symbols can follow later. Capture both historical beta and price position, plus the
+market setup and historical P/E. The user explicitly chose to agree exact rules first. No
+replacement study has run, and the following rules are a proposal, not enabled defaults.
 
-**Forward-paper comparison:** RSI bounce is the first *exploratory data-collection* candidate
-across all four studied symbols: positive marked net in three symbols and 23 closed
-outcomes, but ICICIBANK loses and per-symbol samples are small. EMA is positive in all four,
-but has only seven closed outcomes and open holdings: observe rather than promote. Breakout
-has sparse/mixed outcomes; its ICICIBANK marked gain hides a closed-outcome profit factor of
-0.108. Squeeze and relative strength each lose in three of four symbols. Do not select only
-the winning symbol after seeing this sample. No strategy has been validated or automatically
-promoted, and no forward paper account/order was created. Four selected current-universe
-stocks (two banks), rejected unsupported actions, excluded dividends, no independent
-out-of-sample/portfolio evaluation and incomplete full parity limit these results.
+**Proposed execution rules for discussion (not approved or implemented).** Keep the existing
+five signal definitions at signal revision 1; give replacement execution assumptions their own
+revision 2. Do not relabel an unchanged detector as signal revision 2. All prices, ranges and
+indicator values used to form the plan must come from completed sessions through the signal
+close. Entry remains the following actual session open with adverse modeled slippage.
 
-The committed JSON records exact assumptions, signal definitions, input hashes, run metrics,
-open state and full API-response hashes. Cash, holdings, closed outcomes, net equity and
-chronological drawdown were independently reconciled from all 20 API fill/equity responses.
-The deployed `/backtest` view was inspected on desktop/mobile, including selection and
-expanded assumptions/fills, with no browser console errors/warnings. Migration 0022's
-checksum remained unchanged; 0023 adds only execution audit fields. PAPER_MODE remains true.
+| Signal | Proposed initial stop anchor | Proposed maximum completed holding sessions |
+|---|---|---:|
+| 52-week breakout | Lowest low of the 20 completed bars ending with the signal bar | 20 |
+| EMA 50/200 cross | Lowest low of the 20 completed bars ending with the signal bar | 20 |
+| RSI bounce | Lowest low of the 5 completed bars ending with the signal bar | 15 |
+| Bollinger squeeze | Lowest low of the 5 completed bars ending with the signal bar | 15 |
+| Relative strength | Lowest low of the 10 completed bars ending with the signal bar | 20 |
+
+- Initial stop: anchor minus 0.25 × Wilder ATR(14), rounded down to integer paisa. Reject an
+  entry at/below its stop or with unavailable inputs; record the exact reason. The buffer
+  and lookbacks are explicit research hypotheses, not optimized or proven parameters.
+- Define resistance deterministically: a strict pivot high exceeding each of its two
+  neighbouring highs on either side, confirmed only after those two later sessions close.
+  Search pivots in the preceding 252 sessions through the signal close; select the nearest
+  confirmed price strictly above the actual slipped entry. No future-confirmed pivot is used.
+- Target: use that resistance if it offers at least 2 × initial per-share risk (2R); reject
+  the entry if the nearest resistance offers less. If no qualifying overhead resistance
+  exists in the defined history, propose a 2R target. Record the chosen level/source and
+  whether the fallback was used. Resolve the target and eligibility at entry using the
+  previously frozen resistance candidates and the known open, never that day's high/low.
+- Trail: activate only after a completed close reaches entry + 1R. At that close, propose
+  `max(previous stop, highest high since entry − 2 × current Wilder ATR(14))`, rounded down.
+  Apply it only from the following session. Never loosen it. Keep the original target fixed.
+- Protection is active from entry. A stop/target double touch uses the stop; gap-through stops
+  receive gap-aware adverse execution. Keep the shared daily participation budget and
+  latched next-open liquidation for partial exits. Time exits occur at the open after the
+  specified number of completed holding sessions. Mark remaining positions at the study end.
+- Record beta/P/E/regime as analysis context initially, not new entry filters. Additional
+  filters must be declared and versioned before evaluation; do not pick thresholds after
+  inspecting winners. Retain the v1 baseline code/tests as regression coverage, but do not
+  regenerate withdrawn v1 results as a substitute for agreed replacement studies.
+
+**Required per-session, signal, entry and exit evidence (to implement after agreement).**
+Store an immutable context snapshot for every evaluated symbol/session and every signal,
+including rejected/skipped signals and their reasons, not just executed trades. Link fills to
+the originating signal/plan. Store data values and formulas in addition to labels. The results
+UI must let a user inspect this evidence and compare results by captured context.
+
+| Context | Required historical values and provenance |
+|---|---|
+| Market setup | NIFTY OHLC, 1/5/20-session returns, SMA50/SMA200 and distances, 20-session realized volatility; numerical regime definition/version. Sector index and India VIX only when dated coverage is verified. |
+| Stock setup | Signal-day OHLCV, body/wick/range/gap measures, RSI, EMAs, bands/width, ATR14, preceding range, relative volume, benchmark-relative returns and every passed/failed detector condition. |
+| Beta | Rolling 60- and 252-return beta versus NIFTY, `cov(stock returns, market returns) / var(market returns)`; aligned simple daily returns through the signal date, exact sample counts/window/basis. Missing sessions, share actions or zero benchmark variance must be flagged rather than producing a number. Classification thresholds remain unapproved. |
+| Price position | Distance from preceding 252-session high/low, range position, new-high flag and distances to relevant moving averages/support/resistance. Store inclusion/exclusion of the signal bar explicitly; prior-range breakout position may exceed 100%, so do not silently clamp it. |
+| Valuation | Historical P/E, its price date, EPS value, trailing earnings periods, consolidated/standalone and basic/diluted basis, original results publication/availability time, source URL/document hash, calculation version and observation age. A high/low label requires a defined historical or dated-peer comparison; never a universal fixed P/E cutoff. Non-positive EPS is not a meaningful positive P/E. |
+| Wider context | Dated delivery percentage, market cap/share count, corporate actions, results/board-meeting calendar, available announcement/news metadata, sector/industry and derivatives positioning where verified. Derivative FII/DII positioning is not cash flow. Missing/stale fields remain explicit. |
+| Execution path | Signal/decision timestamp, next eligible session, planned anchors/buffer/ATR/resistance, entry gap, slipped fill, stop/target at entry, each daily trail update and its effective session, holding count, participation/expiry/skip decisions, fees, allocated cost, exit reason, realized P&L, open marked equity, and optional maximum favourable/adverse excursion clearly labelled as post-entry outcome. |
+
+Every contextual observation needs its historical observation date, availability cutoff,
+source identifier/URL, import time, method/window and quality/status (`available`, `missing`,
+`stale`, `not_applicable` or `ambiguous_availability`). Outcome-only fields must be segregated
+from decision inputs and never fed back into the same trade's rules. Capture entry-open gap
+separately from signal-close context; do not attach the entry day's final data to the entry.
+Events with only a publication date, but no time, cannot be assumed available before that
+session's signal: use a documented conservative lag or mark the availability ambiguous.
+
+**Historical P/E dependency.** The current schema stores market cap and fundamentals-lite
+announcements/dates, not a point-in-time earnings/P/E series. Need a verified dated P/E source
+or original financial results with availability timestamps and consistent trailing EPS before
+claiming P/E capture. Never backfill 2025 trades with today's P/E, present-day peer membership,
+or later-restated earnings that were not known then. Define own-history percentile/peer basis,
+minimum history and high/low thresholds before using the label. This new requirement extends
+the earlier fundamentals-lite scope; no paid vendor/dependency has been selected or authorized.
+Missing optional context may be recorded as missing only under an agreed coverage policy;
+missing execution inputs must reject a trade/run. Do not silently imply complete coverage.
+
+**Next gate.** Agree the proposed stop lookbacks/buffer, resistance/target rule, trailing
+activation/distance, holding limits and the treatment of unavailable historical context.
+Then implement versioned plans/context persistence/results inspection, add causal and
+point-in-time fixtures on `_test`, and rerun the same period/four symbols. Compare only after
+that evidence exists. No replacement strategy result or forward-paper candidate is asserted.
+Portfolio, independent out-of-sample, corporate-action/dividend handling and full parity remain
+Phase 6 follow-ons. PAPER_MODE must stay true; no real orders or Telegram messages.
 
 **Phase 7 — Options multi-leg (~2 wk).** Spreads, iron condor, straddle/strangle, covered
 call, calendar; payoff-diagram engine; phase-unlock progression. *Gate:* payoff math

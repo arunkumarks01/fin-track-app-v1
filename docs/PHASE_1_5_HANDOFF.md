@@ -57,14 +57,21 @@ unclipped adverse market slippage are explicit study assumptions; full paper/sca
 is not claimed. Missing sessions, insufficient warm-up and non-dividend corporate actions
 fail the run. Open positions remain marked, not forced closed. Dividend income is excluded.
 
-Production runs 1–20 now cover all five strategies on SBIN, ICICIBANK, ASIANPAINT and
-SUNPHARMA over 2025-01-01–2026-11-20, using 800 warm-up/469 study bars, ₹1,00,000 and ten
-shares per request. See BUILD_PLAN.md and `docs/data/phase6_daily_long_20261124.json` for the
-comparison, input hashes, audit and limitations. RSI bounce is an exploratory forward-data
-candidate (3/4 positive marked outcomes, 23 closed trades); EMA's 4/4 positives have just seven
-closed trades. Neither is validated or automatically promoted. No forward paper orders were
-created. Backend/frontend release is deployed at `/backtest`; applied checksums are preserved.
+On 2026-11-24 the user requested deletion of the original fixed-percentage results and a
+replacement study with richer trade context. Production runs 1–20 and their dependent fills,
+equity and metrics were removed; the old comparison JSON and candidate suggestions are
+withdrawn. The current API returns no runs. Engine/software tests, verified source data and
+applied migration checksums remain unchanged; prior Git commits retain source history.
+See `docs/data/phase6_reset_20261124.json` for the exact removal scope.
 
-Next: broader, predeclared symbol coverage, independent out-of-sample and portfolio evaluation,
-corporate-action/dividend handling, and full scanner/paper parity. Existing v1 assumptions must
-stay versioned. Phase 6 completion and live-market acceptance remain unproven.
+Confirmed: fixed 10-share entries, no risk-budget sizing, same 2025-01-01–2026-11-20 period
+and four symbols initially, historical beta AND price position, market setup, and historical
+P/E. The user explicitly wants exact rules agreed before rerunning. BUILD_PLAN.md now contains
+a reviewable execution proposal and the required per-session/signal/trade context contract.
+The proposed rules are not implemented, approved defaults or evidence of a new result.
+
+Next: agree the exit rules and missing-context policy, verify historical P/E sourcing (not
+currently in the schema), then implement versioned plans and immutable context snapshots,
+causal/point-in-time tests and UI inspection, and run replacement studies. Keep past-only
+availability, fixed quantity, costs and next-session eligibility. Full Phase 6 and live-market
+acceptance remain unproven. No new paper or real orders/messages are authorized by this reset.

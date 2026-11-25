@@ -17,12 +17,18 @@ class DailyLongSpec:
     strategy_id: str
     revision: int
     entry: Literal["next_session_market"]
-    stop_loss_bps: int
-    target_bps: int
+    stop_loss_bps: int  # v1 only; ignored when stop_lookback_bars > 0
+    target_bps: int  # v1 only; ignored when resistance_lookback_sessions > 0
     max_holding_sessions: int
     one_position_per_symbol: bool = True
-    # Explicit opt-in; existing v1 studies retain their original fixed-stop assumptions.
+    # v1 trail; ignored when stop_lookback_bars > 0 (v2 uses 1R-activated ATR trail)
     trailing_stop_bps: int = 0
+    # v2 sizing: qty = max(1, capital_per_trade_paisa // slipped_price); 0 = use quantity param
+    capital_per_trade_paisa: int = 0
+    # v2 stop: lowest-low of N bars minus 0.25*ATR14; 0 = bps-based stop
+    stop_lookback_bars: int = 0
+    # v2 target: nearest confirmed pivot resistance ≥ 2R above entry; 0 = bps-based target
+    resistance_lookback_sessions: int = 0
 
 
 # A common, deliberately conservative baseline lets the first comparison isolate each
@@ -52,6 +58,67 @@ DAILY_LONG_BASELINES: tuple[DailyLongSpec, ...] = (
         500,
         1000,
         20,
+    ),
+    # v2 baselines: ₹1 lakh floor sizing, ATR(14) stop, pivot resistance target, 1R-activated trail
+    DailyLongSpec(
+        "year_breakout_long_v2",
+        "year_breakout_long",
+        2,
+        "next_session_market",
+        0,
+        0,
+        20,
+        capital_per_trade_paisa=10_000_000,
+        stop_lookback_bars=10,
+        resistance_lookback_sessions=252,
+    ),
+    DailyLongSpec(
+        "ema_golden_cross_long_v2",
+        "ema_golden_cross_long",
+        2,
+        "next_session_market",
+        0,
+        0,
+        20,
+        capital_per_trade_paisa=10_000_000,
+        stop_lookback_bars=10,
+        resistance_lookback_sessions=252,
+    ),
+    DailyLongSpec(
+        "rsi_bounce_long_v2",
+        "rsi_bounce_long",
+        2,
+        "next_session_market",
+        0,
+        0,
+        15,
+        capital_per_trade_paisa=10_000_000,
+        stop_lookback_bars=10,
+        resistance_lookback_sessions=252,
+    ),
+    DailyLongSpec(
+        "bollinger_squeeze_long_v2",
+        "bollinger_squeeze_long",
+        2,
+        "next_session_market",
+        0,
+        0,
+        15,
+        capital_per_trade_paisa=10_000_000,
+        stop_lookback_bars=10,
+        resistance_lookback_sessions=252,
+    ),
+    DailyLongSpec(
+        "relative_strength_long_v2",
+        "relative_strength_long",
+        2,
+        "next_session_market",
+        0,
+        0,
+        20,
+        capital_per_trade_paisa=10_000_000,
+        stop_lookback_bars=10,
+        resistance_lookback_sessions=252,
     ),
 )
 

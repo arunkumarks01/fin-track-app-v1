@@ -1,5 +1,43 @@
 # Changelog
 
+## [Unreleased] — NSE participant CSV error handling (Types A/B/C)
+
+- Fixed 22 of 24 previously-errored NSE participant CSV files on the VPS (the remaining 2 are
+  permanent gaps: 2016-02-10 HTTP 404, 2021-06-08 Type D title has no year).
+- `parse_participants`: accepts fractional contract counts (Type A, 2015–2019) by rounding
+  to nearest integer and setting `ParticipantFile.fractional_rounded = True`; always
+  recomputes cols 12–13 from component fields for participant rows (Type B NSE formula bug,
+  `max_row_total_gap`); accepts files whose first row is the column header with no preceding
+  title line (Type C, 2018-06-13), taking the requested date as authoritative
+  (`title_missing = True`).
+- `_participant_count` now returns `tuple[int, bool]` (rounded value, was_fractional).
+- `store_participants` records `fractional_rounded`, `nse_row_total_gap_contracts`, and
+  `title_missing` flags in `app.reference_files.detail` (JSON).
+- Root cause of delayed VPS deployment: a systemd drop-in override
+  (`phase6.conf`) set `WorkingDirectory` to the phase6 release path, not `/opt/fintrack-v2/backend`.
+  All subsequent VPS deployments must target the phase6 path.
+
+## [Unreleased] — Baseline results removed; replacement rules awaiting agreement
+
+- User requested removal of the 20 original fixed-percentage backtest studies. Deleted only
+  production backtest run IDs 1–20 and their dependent 269 fills, 9,380 equity rows and 20
+  metric rows in a checked transaction. The results API returns zero runs. This was an
+  authorized result-data operation, not a destructive test; source market data, paper
+  accounts, automated tests, code and applied migrations were retained.
+- Removed the current comparison JSON and its deployed copies; prior Git commits retain
+  source history. Withdrew the associated forward-paper candidate suggestions. Added a
+  removal receipt at `docs/data/phase6_reset_20261124.json`.
+- Recorded the user's confirmed fixed 10-share/no-risk-budget sizing preference and request
+  for historical beta, price position, market setup and historical P/E. BUILD_PLAN.md contains
+  proposed setup/ATR/resistance/trailing rules and a detailed historical context contract.
+- User chose to agree exact rules first. No proposed rule has been enabled and no replacement
+  study has run. Historical P/E/earnings sourcing is a verified coverage dependency, not an
+  existing capability. Missing data must be explicit and no future fundamentals may leak in.
+- The results view now clears a selected run removed from the ledger and hides details after
+  fetch failure, rather than retaining cached deleted results. Updated its empty-state wording.
+- Updated the plan, handoff and test requirements; PAPER_MODE remains true. Prior software
+  verification remains historical evidence, not validation of an unimplemented proposal.
+
 ## [Unreleased] — Runnable Phase 6 daily-long studies
 
 - Connected verified NSE/NIFTY inputs and all five materialised signals to a causal fixed-share
@@ -23,8 +61,8 @@
   symbols, 2025-01-01–2026-11-20, 800 warm-up/469 study sessions, ₹1,00,000 and ten shares.
 - Committed `docs/data/phase6_daily_long_20261124.json` with exact assumptions/definitions,
   input/result hashes, metrics, open state and independent API reconciliation. BUILD_PLAN.md
-  compares every result. RSI bounce is an exploratory forward-data candidate, not a validated
-  strategy; EMA's positive sample has only seven closed trades. No strategy was promoted and
+  previously compared every result. The comparison and candidate suggestions were withdrawn
+  by the later user-requested baseline reset described above. No strategy was promoted and
   no forward paper orders were created. Portfolio, independent out-of-sample and full parity
   gates remain open; this is not Phase 6 completion or live-market acceptance.
 - Verified desktop/mobile results, run selection, expanded assumptions/fills and the equity
