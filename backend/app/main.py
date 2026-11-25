@@ -43,6 +43,7 @@ from app.db.migrate import migrate
 from app.db.policies import apply_storage_policies
 from app.db.pool import create_pool
 from app.db.retention import CLEANUP_JOB_ID, ticks_cleanup_job
+from app.sandbox import forward as forward_scan
 from app.scoring.news_research import NewsResearch
 from app.scoring.scans import scan_universe
 
@@ -173,6 +174,18 @@ def create_app(
                 CronTrigger.from_crontab(cfg.news_fetch_cron, timezone=MARKET_TZ),
                 job_id="news_fetch",
             )
+            if cfg.paper_forward_enabled and cfg.paper_forward_account_id is not None:
+                _fwd_account = cfg.paper_forward_account_id
+
+                async def _forward_scan_job() -> dict[str, Any]:
+                    return await forward_scan.run(pool, cfg, clk.now(), _fwd_account)
+
+                register_job(
+                    scheduler,
+                    _forward_scan_job,
+                    CronTrigger.from_crontab(cfg.paper_forward_cron, timezone=MARKET_TZ),
+                    job_id="paper_forward_scan",
+                )
             scheduler.start()
             app.state.pool = pool
             app.state.scheduler = scheduler

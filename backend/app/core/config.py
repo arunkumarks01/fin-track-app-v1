@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     paper: PaperParameters = Field(default_factory=PaperParameters)
     risk_sizing_mode: SizingMode = "fixed_risk"
     risk: RiskParameters = Field(default_factory=RiskParameters)
+    # forward paper-test: daily signal scanner auto-submits orders for a configured account
+    paper_forward_enabled: bool = False
+    paper_forward_account_id: int | None = None
+    paper_forward_cron: str = "50 8 * * tue-sat"  # after daily ingest (8:30) + NSE archive load
 
     # --- auth ---
     api_auth_token: SecretStr
