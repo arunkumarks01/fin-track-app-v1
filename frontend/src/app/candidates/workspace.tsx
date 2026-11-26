@@ -3,7 +3,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, ListFilter, Search } from "lucide-react";
 import Link from "next/link";
-import { Tabs } from "radix-ui";
 import { type FormEvent, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -121,7 +120,6 @@ function explanation(item: Candidate): string {
 }
 
 export function CandidateWorkspace() {
-  const [tab, setTab] = useState("scan");
   const [symbol, setSymbol] = useState(INITIAL.symbol);
   const [selected, select] = useState(INITIAL);
   const [picked, setPicked] = useState<string | null>(null);
@@ -152,12 +150,10 @@ export function CandidateWorkspace() {
 
   function inspect(item: Candidate) {
     setPicked(item.id);
-    if (window.matchMedia("(max-width: 1023px)").matches) {
-      requestAnimationFrame(() => {
-        panel.current?.focus({ preventScroll: true });
-        panel.current?.scrollIntoView({ block: "start" });
-      });
-    }
+    requestAnimationFrame(() => {
+      panel.current?.focus({ preventScroll: true });
+      panel.current?.scrollIntoView({ block: "nearest" });
+    });
   }
 
   const result = query.data;
@@ -188,34 +184,20 @@ export function CandidateWorkspace() {
   );
 
   return (
-    <Tabs.Root value={tab} onValueChange={setTab} className="space-y-4">
-      <Tabs.List
-        aria-label="Candidate research"
-        className="flex w-fit gap-1 rounded-lg bg-muted p-1"
-      >
-        <Tabs.Trigger
-          value="scan"
-          className="rounded-md px-4 py-2 text-sm font-medium text-muted-foreground data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs"
-        >
-          Scan stocks
-        </Tabs.Trigger>
-        <Tabs.Trigger
-          value="evaluate"
-          className="rounded-md px-4 py-2 text-sm font-medium text-muted-foreground data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs"
-        >
-          Evaluate a symbol
-        </Tabs.Trigger>
-      </Tabs.List>
-      <Tabs.Content forceMount value="scan" className="data-[state=inactive]:hidden">
+    <div className="grid items-start gap-5 lg:grid-cols-[15rem_1fr]">
+      {/* Left: sticky scan sidebar */}
+      <div className="lg:sticky lg:top-[4.5rem]">
         <UniverseScan
-          onSelect={(ticker, mode) => {
-            setSymbol(ticker);
-            change({ symbol: ticker, mode, instrument: "underlying" });
-            setTab("evaluate");
+          selectedSymbol={selected.symbol}
+          onSelect={(sym, mode) => {
+            setSymbol(sym);
+            change({ symbol: sym, mode, instrument: "underlying" });
           }}
         />
-      </Tabs.Content>
-      <Tabs.Content forceMount value="evaluate" className="space-y-4 data-[state=inactive]:hidden">
+      </div>
+
+      {/* Right: evaluate panel */}
+      <div className="min-w-0 space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-4 border-b pb-4">
           <div className="flex gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Pipeline">
             {(["swing", "intraday"] as const).map((mode) => (
@@ -282,7 +264,7 @@ export function CandidateWorkspace() {
           </p>
         )}
         {result && (
-          <div className="grid items-start gap-4 lg:grid-cols-[minmax(16rem,19rem)_minmax(0,1fr)]">
+          <div className="grid items-start gap-4 lg:grid-cols-[minmax(15rem,18rem)_minmax(0,1fr)]">
             <section
               aria-label="Candidate results"
               className="overflow-hidden rounded-xl border bg-card"
@@ -324,7 +306,7 @@ export function CandidateWorkspace() {
               ref={panel}
               tabIndex={-1}
               aria-label="Setup explanation"
-              className="min-w-0 scroll-mt-28 rounded-xl border bg-card outline-none"
+              className="min-w-0 scroll-mt-20 rounded-xl border bg-card outline-none"
             >
               {active ? (
                 <CandidateDetail key={active.id} item={active} report={result} />
@@ -341,8 +323,8 @@ export function CandidateWorkspace() {
             </section>
           </div>
         )}
-      </Tabs.Content>
-    </Tabs.Root>
+      </div>
+    </div>
   );
 }
 

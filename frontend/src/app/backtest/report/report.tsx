@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { backtestSummary, backtestMonthly, type SummaryRow, type MonthlyRow, SECTOR_MAP } from "@/lib/backtest";
+import { backtestSummary, backtestMonthly, type SummaryRow, type MonthlyRow } from "@/lib/backtest";
 import { formatPct, formatRupees } from "@/lib/format";
 
 // ---------------------------------------------------------------------------

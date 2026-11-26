@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import Link from "next/link";
+import { ChevronDown, ChevronUp, Layers } from "lucide-react";
 import { useState } from "react";
 
 import { formatIstDateTime } from "@/lib/format";
@@ -63,13 +63,21 @@ function parseHistory(value: unknown): SavedScan[] {
   });
 }
 
+function ticker(symbol: string) {
+  return symbol.includes(":") ? symbol.split(":")[1] : symbol;
+}
+
 export function UniverseScan({
+  selectedSymbol,
   onSelect,
 }: {
+  selectedSymbol: string;
   onSelect: (symbol: string, mode: CandidateMode) => void;
 }) {
   const [mode, setMode] = useState<CandidateMode>("swing");
-  const [selected, setSelected] = useState<string | null>(null);
+  const [scanIndex, setScanIndex] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+
   const history = useQuery({
     queryKey: ["scoring-scans", mode],
     queryFn: async () => {
@@ -77,106 +85,121 @@ export function UniverseScan({
       if (!response.ok) throw new Error(`Could not load saved scans (${response.status}).`);
       return parseHistory(await response.json());
     },
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
   });
+
   const reports = history.data ?? [];
-  const report = reports.find((item) => item.asOf === selected) ?? reports[0];
+  const report = reports[scanIndex] ?? reports[0];
+  const count = report?.matches.length ?? 0;
+  const scanLabel = report ? formatIstDateTime(report.asOf) : "—";
+
   return (
-    <section className="space-y-4 rounded-xl border bg-card p-4" aria-label="Stock opportunities">
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="mr-auto">
-          <h2 className="font-semibold">Saved stock scans</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Scans run in the backend and completed results are saved.
-          </p>
-        </div>
-        <label className="grid gap-1 text-xs font-medium">
-          Timeframe
-          <select
-            value={mode}
-            onChange={(e) => {
-              setMode(e.target.value as CandidateMode);
-              setSelected(null);
-            }}
-            className="h-9 rounded-md border bg-background px-3 text-sm"
-          >
-            <option value="swing">Swing · daily</option>
-            <option value="intraday">Intraday · 5 minutes</option>
-          </select>
-        </label>
-        <Link
-          href="/admin"
-          className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted"
+    <div className="rounded-xl border bg-card">
+      {/* Header */}
+      <div className="flex items-center gap-2 border-b px-3 py-2.5">
+        <Layers aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        <span className="flex-1 text-sm font-semibold">Scan results</span>
+        <select
+          value={mode}
+          onChange={(e) => {
+            setMode(e.target.value as CandidateMode);
+            setScanIndex(0);
+          }}
+          className="h-7 rounded-md border bg-background px-2 text-xs"
+          aria-label="Timeframe"
         >
-          Manage scans in Admin
-        </Link>
+          <option value="swing">Swing</option>
+          <option value="intraday">Intraday</option>
+        </select>
       </div>
-      <p className="text-xs text-muted-foreground">
-        In Admin, select Swing strategy scan or Intraday strategy scan to start or stop a run. Only
-        completed scans are saved; intraday scans run from 09:15 to 15:00 IST. Selecting a stock
-        evaluates it again using the latest available data.
-      </p>
-      {history.isPending && <p className="text-sm text-muted-foreground">Loading saved scans…</p>}
+
+      {/* Scan time picker */}
+      {reports.length > 0 && (
+        <div className="border-b px-3 py-2">
+          <select
+            value={scanIndex}
+            onChange={(e) => setScanIndex(Number(e.target.value))}
+            className="h-7 w-full rounded-md border bg-background px-2 text-xs"
+            aria-label="Scan time"
+          >
+            {reports.map((item, i) => (
+              <option key={item.asOf} value={i}>
+                {formatIstDateTime(item.asOf)}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {/* Loading / error */}
+      {history.isPending && (
+        <p className="px-3 py-4 text-xs text-muted-foreground">Loading scan…</p>
+      )}
       {history.error && (
-        <p role="alert" className="text-sm text-loss">
-          {history.error.message}
-        </p>
+        <p className="px-3 py-4 text-xs text-loss">{history.error.message}</p>
       )}
       {!history.isPending && !history.error && reports.length === 0 && (
-        <p className="text-sm text-muted-foreground">
-          No completed scans saved for this timeframe yet.
-        </p>
+        <p className="px-3 py-4 text-xs text-muted-foreground">No scans yet.</p>
       )}
+
+      {/* Summary row (mobile toggle) */}
       {report && (
-        <div className="space-y-3 text-sm">
-          <label className="grid w-fit gap-1 text-xs font-medium">
-            Saved scan
-            <select
-              value={report.asOf}
-              onChange={(e) => setSelected(e.target.value)}
-              className="h-9 rounded-md border bg-background px-3 text-sm"
-            >
-              {reports.map((item) => (
-                <option key={item.asOf} value={item.asOf}>
-                  {formatIstDateTime(item.asOf)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <p className="text-muted-foreground">
-            {report.evaluated} evaluated · {report.unavailable.length} unavailable ·{" "}
-            {report.matches.length} stocks with qualifying setups
+        <>
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="flex w-full items-center justify-between px-3 py-2 text-left lg:hidden"
+          >
+            <span className="text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">{count}</span> matches · {scanLabel}
+            </span>
+            {expanded ? (
+              <ChevronUp aria-hidden className="size-4 text-muted-foreground" />
+            ) : (
+              <ChevronDown aria-hidden className="size-4 text-muted-foreground" />
+            )}
+          </button>
+
+          {/* Match list */}
+          <ul
+            className={`divide-y ${expanded ? "block" : "hidden"} lg:block`}
+            aria-label="Matching stocks"
+          >
+            {report.matches.length === 0 ? (
+              <li className="px-3 py-4 text-xs text-muted-foreground">
+                No matches in this scan.
+              </li>
+            ) : (
+              report.matches.map((match) => {
+                const isSelected = match.symbol === selectedSymbol;
+                return (
+                  <li key={match.symbol}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelect(match.symbol, mode);
+                        setExpanded(false);
+                      }}
+                      aria-pressed={isSelected}
+                      className="flex w-full flex-col gap-0.5 border-l-2 border-transparent px-3 py-2.5 text-left hover:bg-muted/60 aria-pressed:border-primary aria-pressed:bg-primary/8"
+                    >
+                      <span className="text-sm font-semibold">{ticker(match.symbol)}</span>
+                      <span className="line-clamp-2 text-xs text-muted-foreground">
+                        {match.strategies.join(" · ")}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+
+          {/* Footer */}
+          <p className="hidden border-t px-3 py-2 text-xs text-muted-foreground lg:block">
+            {count} {count === 1 ? "match" : "matches"} · {report.evaluated} evaluated
           </p>
-          {report.unavailable.length > 0 && (
-            <details>
-              <summary className="cursor-pointer text-muted-foreground">
-                Stocks with unavailable data
-              </summary>
-              <p className="mt-1 break-words text-muted-foreground">
-                {report.unavailable.join(", ")}
-              </p>
-            </details>
-          )}
-          {report.matches.length === 0 ? (
-            <p>No qualifying setups found in this completed scan.</p>
-          ) : (
-            <ul className="divide-y rounded-lg border">
-              {report.matches.map((match) => (
-                <li key={match.symbol}>
-                  <button
-                    type="button"
-                    onClick={() => onSelect(match.symbol, mode)}
-                    className="flex w-full flex-wrap items-center justify-between gap-2 px-3 py-2 text-left hover:bg-muted/60"
-                  >
-                    <span className="font-medium">{match.symbol}</span>
-                    <span className="text-muted-foreground">{match.strategies.join(", ")}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        </>
       )}
-    </section>
+    </div>
   );
 }
