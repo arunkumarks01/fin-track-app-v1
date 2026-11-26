@@ -1,9 +1,13 @@
 """Tests for derivatives ordering and margin."""
 
+import pytest
+
 from app.sandbox.derivatives import (
     ContractSpec,
     contract_key,
+    fetch_contract_spec,
     margin_required,
+    notional_margin,
     sufficient_margin,
 )
 
@@ -134,3 +138,95 @@ class TestSufficientMargin:
         )
         # Need: 40000 + 15000 = 55000, have 60000
         assert is_sufficient is True
+
+
+class TestNotionalMargin:
+    """Notional-based margin for derivatives at submit time."""
+
+    def test_futures_15_percent(self) -> None:
+        """1 NIFTY lot (50 units) @ ₹25000 → 15% of notional."""
+        spec = ContractSpec(symbol="NSE:NIFTY1DEC26FUT", contract_type="fut", multiplier=50)
+        margin = notional_margin(spec, quantity=1, price_paisa=2500000)  # ₹25000
+        # notional = 1 * 50 * 2500000 = 125000000; 15% = 18750000 (₹187500)
+        assert margin == 18750000
+
+    def test_option_full_premium(self) -> None:
+        """1 lot CE @ ₹200 premium, lot=50 → full notional."""
+        spec = ContractSpec(symbol="NSE:NIFTY1DEC26C26000", contract_type="opt_ce", multiplier=50)
+        margin = notional_margin(spec, quantity=1, price_paisa=20000)  # ₹200
+        # notional = 1 * 50 * 20000 = 1000000 (₹10000)
+        assert margin == 1000000
+
+    def test_futures_multiple_lots(self) -> None:
+        """3 RELIANCE lots (250 units) @ ₹3000 → 15% of notional."""
+        spec = ContractSpec(symbol="NSE:RELIANCE1DEC26FUT", contract_type="fut", multiplier=250)
+        margin = notional_margin(spec, quantity=3, price_paisa=300000)  # ₹3000
+        # notional = 3 * 250 * 300000 = 225000000; 15% = 33750000 (₹337500)
+        assert margin == 33750000
+
+
+class TestFetchContractSpec:
+    """fetch_contract_spec maps app.instruments rows to ContractSpec."""
+
+    @pytest.mark.asyncio
+    async def test_futures_spec(self) -> None:
+        """FUT instrument maps to 'fut' contract type with lot size as multiplier."""
+
+        class FakeConn:
+            async def fetchrow(self, _query: str, *args: object) -> dict:
+                return {
+                    "instrument_type": "FUT",
+                    "expiry": __import__("datetime").date(2026, 12, 29),
+                    "strike": None,
+                    "lot_size": 250,
+                    "tick_size": 5,
+                }
+
+        spec = await fetch_contract_spec(FakeConn(), "NSE:RELIANCE26DECFUT")
+        assert spec is not None
+        assert spec.contract_type == "fut"
+        assert spec.multiplier == 250
+        assert spec.expiry_date == "2026-12-29"
+        assert spec.strike_paisa is None
+
+    @pytest.mark.asyncio
+    async def test_option_ce_spec(self) -> None:
+        """CE instrument maps to 'opt_ce' with strike and lot size."""
+
+        class FakeConn:
+            async def fetchrow(self, _query: str, *args: object) -> dict:
+                return {
+                    "instrument_type": "CE",
+                    "expiry": __import__("datetime").date(2026, 12, 29),
+                    "strike": 2600000,
+                    "lot_size": 50,
+                    "tick_size": 5,
+                }
+
+        spec = await fetch_contract_spec(FakeConn(), "NSE:NIFTY1DEC26C26000")
+        assert spec is not None
+        assert spec.contract_type == "opt_ce"
+        assert spec.strike_paisa == 2600000
+        assert spec.multiplier == 50
+
+    @pytest.mark.asyncio
+    async def test_equity_returns_none(self) -> None:
+        """Equity instruments (not FUT/CE/PE) return None."""
+
+        class FakeConn:
+            async def fetchrow(self, _query: str, *args: object) -> None:
+                return None  # instruments WHERE IN ('FUT','CE','PE') excludes EQ
+
+        spec = await fetch_contract_spec(FakeConn(), "NSE:RELIANCE")
+        assert spec is None
+
+    @pytest.mark.asyncio
+    async def test_invalid_symbol_format(self) -> None:
+        """Symbol without exchange prefix returns None."""
+
+        class FakeConn:
+            async def fetchrow(self, _query: str, *args: object) -> None:
+                return None
+
+        spec = await fetch_contract_spec(FakeConn(), "RELIANCE")
+        assert spec is None

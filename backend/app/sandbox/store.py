@@ -14,6 +14,12 @@ from app.risk.correlation import portfolio_correlation
 from app.risk.parameters import PaperMode, RiskParameters
 from app.risk.plans import BPS
 from app.risk.sizing import Portfolio, Sizing, checks
+from app.sandbox.derivatives import (
+    ContractSpec,
+    fetch_contract_spec,
+    notional_margin,
+    sufficient_margin,
+)
 from app.sandbox.exits import detect_exit, exit_instruction
 from app.sandbox.model import Bar, Instruction, fees, match, sold_cost
 from app.sandbox.parameters import PaperParameters
@@ -173,8 +179,13 @@ async def submit(
             "SELECT kind='equity' FROM app.universe WHERE symbol=$1",
             instruction.symbol,
         )
+        contract_spec: ContractSpec | None = None
         if not equity:
-            raise PaperError("This sandbox supports NSE equity symbols in the universe", 422)
+            contract_spec = await fetch_contract_spec(conn, instruction.symbol)
+            if contract_spec is None:
+                raise PaperError(
+                    "Symbol not found in the equity universe or derivatives instruments", 422
+                )
         if instruction.side == "sell":
             held = (
                 await conn.fetchval(
@@ -206,11 +217,32 @@ async def submit(
             )
             if duplicate:
                 raise PaperError("Realistic mode allows one open position or buy order per symbol")
+        if (
+            contract_spec is not None
+            and account["paper_mode"] == "realistic"
+            and instruction.side == "buy"
+        ):
+            last_close = await conn.fetchval(
+                """SELECT close FROM app.ohlcv_candles
+                   WHERE symbol=$1 AND timeframe='1d' ORDER BY ts DESC LIMIT 1""",
+                instruction.symbol,
+            )
+            if last_close is not None:
+                margin_req = notional_margin(contract_spec, instruction.quantity, last_close)
+                if not sufficient_margin(account["cash_paisa"], margin_req):
+                    raise PaperError("Insufficient margin for this derivative order")
+        expiry: date | None = (
+            date.fromisoformat(contract_spec.expiry_date)
+            if contract_spec and contract_spec.expiry_date
+            else None
+        )
         row = await conn.fetchrow(
             """INSERT INTO app.paper_orders
                  (account_id,request_id,symbol,side,kind,status,quantity,instruction,created_at,
-                  trailing_stop_bps,trailing_stop_paisa_min,current_stop_paisa)
-               VALUES ($1,$2,$3,$4,$5,'pending',$6,$7::jsonb,$8,$9,$10,$11) RETURNING *""",
+                  trailing_stop_bps,trailing_stop_paisa_min,current_stop_paisa,
+                  contract_type,expiry_date,strike_paisa,multiplier)
+               VALUES ($1,$2,$3,$4,$5,'pending',$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14,$15)
+               RETURNING *""",
             account_id,
             request_id,
             instruction.symbol,
@@ -222,6 +254,10 @@ async def submit(
             instruction.trailing_stop_bps,
             instruction.trailing_stop_paisa_min,
             instruction.risk_stop_paisa,
+            contract_spec.contract_type if contract_spec else "equity",
+            expiry,
+            contract_spec.strike_paisa if contract_spec else None,
+            contract_spec.multiplier if contract_spec else 1,
         )
         return dict(row)
 
