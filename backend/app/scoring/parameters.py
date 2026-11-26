@@ -20,6 +20,7 @@ class ScoringParameters(BaseModel, frozen=True):
     news_max_age_hours: int = Field(default=48, ge=1, le=168)
     news_max_items: int = Field(default=8, ge=1, le=25)
     news_failure_cooldown_seconds: int = Field(default=120, ge=1, le=3600)
+    groq_model: str = Field(default="llama-3.3-70b-versatile", min_length=1, max_length=80)
 
     @model_validator(mode="after")
     def expiry_bounds(self) -> Self:

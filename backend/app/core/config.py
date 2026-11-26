@@ -186,6 +186,7 @@ class Settings(BaseSettings):
     # --- Phase 2 research analytics ---
     shorts_enabled: bool = False
     scoring: ScoringParameters = Field(default_factory=ScoringParameters)
+    groq_api_key: SecretStr | None = None
     scoring_news_enabled: bool = False
     scoring_scan_enabled: bool = False
     scoring_swing_morning_cron: str = "20 9 * * mon-fri"
@@ -413,7 +414,7 @@ class Settings(BaseSettings):
     def secret_values(self) -> list[str]:
         """Raw secret strings, registered with the log masker."""
         values = [self.api_auth_token.get_secret_value(), self.database_url.get_secret_value()]
-        for s in (self.kite_api_key, self.kite_api_secret, self.fred_api_key):
+        for s in (self.kite_api_key, self.kite_api_secret, self.fred_api_key, self.groq_api_key):
             if s is not None:
                 values.append(s.get_secret_value())
         return values

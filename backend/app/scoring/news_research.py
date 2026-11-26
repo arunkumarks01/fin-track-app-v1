@@ -1,4 +1,4 @@
-"""Classify stored public news with an optional, fail-closed Claude CLI provider."""
+"""Classify stored public news. Primary: Groq API. Fallback: Claude CLI subprocess."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.cache import Cache
@@ -22,6 +23,32 @@ class Classification(BaseModel):
     sentiment: Literal["positive", "negative", "mixed", "neutral"]
     material_event: bool
     sources: list[int] = Field(min_length=1, max_length=25)
+
+
+async def groq_complete(
+    api_key: str,
+    model: str,
+    http: httpx.AsyncClient,
+    prompt: str,
+    deadline_seconds: float,
+) -> str:
+    async with asyncio.timeout(deadline_seconds):
+        resp = await http.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": model,
+                "messages": [{"role": "user", "content": prompt}],
+                "response_format": {"type": "json_object"},
+                "max_tokens": 256,
+                "temperature": 0,
+            },
+        )
+    resp.raise_for_status()
+    content: str = resp.json()["choices"][0]["message"]["content"]
+    if not content or len(content) > 4096:
+        raise ValueError("Groq gave no valid result")
+    return content
 
 
 async def claude(prompt: str, deadline_seconds: float) -> str:
@@ -53,6 +80,20 @@ async def claude(prompt: str, deadline_seconds: float) -> str:
     if process.returncode or len(output) > 4096:
         raise ValueError("News provider gave no valid result")
     return output.decode()
+
+
+def make_complete(
+    groq_api_key: str | None,
+    groq_model: str,
+    http: httpx.AsyncClient,
+) -> Callable[[str, float], Awaitable[str]]:
+    """Return Groq API callable if key is set, Claude CLI subprocess otherwise."""
+    if groq_api_key:
+        async def _groq(prompt: str, deadline: float) -> str:
+            return await groq_complete(groq_api_key, groq_model, http, prompt, deadline)
+
+        return _groq
+    return claude
 
 
 async def stored_news(
