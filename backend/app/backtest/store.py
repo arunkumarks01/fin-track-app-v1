@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from typing import Any, cast
 
 from app.backtest.metrics import Performance
 from app.backtest.replay import Replay
+from app.core.tradingdate import MARKET_TZ
 
 
 async def create_run(
@@ -39,8 +40,19 @@ async def create_run(
     return cast(int, run_id)
 
 
-async def save_result(conn: Any, run_id: int, replay: Replay, summary: Performance) -> None:
-    """Atomically persist one completed replay. A run is completed exactly once."""
+async def save_result(
+    conn: Any,
+    run_id: int,
+    replay: Replay,
+    summary: Performance,
+    *,
+    strategy_id: str,
+    strategy_revision: int,
+    end_day: date,
+    cal_model_key: str,
+    now: datetime,
+) -> None:
+    """Atomically persist one completed replay and upsert its win rate into scoring_calibrations."""
     async with conn.transaction():
         changed = await conn.fetchval(
             """UPDATE app.backtest_runs SET status='running'
@@ -99,3 +111,20 @@ async def save_result(conn: Any, run_id: int, replay: Replay, summary: Performan
                 }
             ),
         )
+        if summary.closed_trades > 0:
+            evaluated_through = datetime.combine(end_day, time.min).replace(tzinfo=MARKET_TZ)
+            await conn.execute(
+                """INSERT INTO app.scoring_calibrations
+                   (strategy_id,strategy_revision,instrument,model_key,
+                    available_at,evaluated_through,observations,wins)
+                   VALUES($1,$2,'underlying',$3,$4,$5,$6,$7)
+                   ON CONFLICT (strategy_id,strategy_revision,instrument,model_key,available_at)
+                   DO NOTHING""",
+                strategy_id,
+                strategy_revision,
+                cal_model_key,
+                now,
+                evaluated_through,
+                summary.closed_trades,
+                summary.wins,
+            )

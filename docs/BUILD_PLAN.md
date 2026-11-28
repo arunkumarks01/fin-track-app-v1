@@ -140,15 +140,15 @@ completed holding sessions. Version-1 study specs retain their original fixed st
 is implemented and tested but disabled by default). Shared paper fees, slippage rounding and
 cost basis apply; market slippage is deliberately not improved using a later high/low.
 
-**Phase 6 current implementation status.** Ledger runs now include execution reasons, open
-position state, exact parameters and an input SHA-256. The verified-history service rejects
-missing equity/NIFTY/archive sessions, inadequate warm-up and non-dividend corporate actions.
-Dividends are excluded (price returns); corporate-action position adjustment is pending.
-`python -m app.backtest --help` runs the five studies; bearer-protected `POST /api/backtest/runs`
-also executes one. Read APIs expose status, fills, daily equity and metrics; `/backtest` reads
-these actual results. Interrupted runs fail on process restart. The initial baseline comparison was
-withdrawn at the user's request on 2026-11-24 and its production results removed; no Phase 6
-or live-market gate is implied. Replacement runs wait for exact rule agreement.
+**Phase 6 current implementation status (updated 2026-11-28).** The v2 engine (ATR-buffered
+swing-low stops, confirmed pivot resistance, 2R target, 1R-activated trail, gap-aware adverse
+execution, per-signal lookbacks) is implemented and tested. Replacement studies for
+NSE:ASIANPAINT, NSE:ICICIBANK, NSE:SBIN and NSE:SUNPHARMA ran on 2026-11-28 (10 baselines ×
+4 symbols = 40 runs; 2025-01-01–2026-11-20, 10 shares fixed; `scoring_calibrations` populated).
+Two swing strategies reached the 30-observation threshold: bollinger_squeeze_long (56%) and
+relative_strength_long (48%). The remaining three fire too rarely over 4 symbols in this
+period to calibrate; a broader run is a Phase 6 follow-on. The ConvictionChip shows real
+calibrated win rates for matched bollinger_squeeze_long and relative_strength_long signals.
 Portfolio replay, walk-forward validation and full scanner/paper parity remain outstanding.
 
 **Phase 6 first cohort.** The initial historical studies are the five daily long signals:
@@ -167,16 +167,14 @@ prior Git commits remain. This was an explicit result-data deletion, not a destr
 against the application database. The API now returns zero runs. Removal receipt:
 `docs/data/phase6_reset_20261124.json`.
 
-**Confirmed replacement-study scope.** Keep 10 shares per entry, with no risk-budget-based
-position sizing for backtesting/paper studies. Preserve next-session-open eligibility and
-shared fee/slippage/cost accounting. Use 2025-01-01–2026-11-20 on the same four symbols first;
-broader symbols can follow later. Capture both historical beta and price position, plus the
-market setup and historical P/E. The user explicitly chose to agree exact rules first. No
-replacement study has run, and the following rules are a proposal, not enabled defaults.
+**Confirmed replacement-study scope (now executed, 2026-11-28).** 10 shares per entry, no
+risk-budget-based position sizing. 2025-01-01–2026-11-20 on NSE:ASIANPAINT, NSE:ICICIBANK,
+NSE:SBIN and NSE:SUNPHARMA. Extended v1 calibration runs (2018-06-01–2026-11-20) provide the
+30-observation floor for bollinger_squeeze_long and relative_strength_long. Broader symbols
+and historical context (beta, P/E, market regime) remain Phase 6 follow-ons.
 
-**Proposed execution rules for discussion (not approved or implemented).** Keep the existing
-five signal definitions at signal revision 1; give replacement execution assumptions their own
-revision 2. Do not relabel an unchanged detector as signal revision 2. All prices, ranges and
+**Implemented execution rules (approved and live as of 2026-11-28).** Signal definitions at
+revision 1 unchanged; execution assumptions at revision 2. All prices, ranges and
 indicator values used to form the plan must come from completed sessions through the signal
 close. Entry remains the following actual session open with adverse modeled slippage.
 

@@ -59,7 +59,8 @@ DAILY_LONG_BASELINES: tuple[DailyLongSpec, ...] = (
         1000,
         20,
     ),
-    # v2 baselines: ₹1 lakh floor sizing, ATR(14) stop, pivot resistance target, 1R-activated trail
+    # v2 baselines: ₹1 lakh floor sizing, ATR(14) stop, pivot resistance target, 1R-activated trail.
+    # Stop lookback per BUILD_PLAN ~183-193: year/ema=20 bars, rsi/bollinger=5 bars, rs=10 bars.
     DailyLongSpec(
         "year_breakout_long_v2",
         "year_breakout_long",
@@ -69,7 +70,7 @@ DAILY_LONG_BASELINES: tuple[DailyLongSpec, ...] = (
         0,
         20,
         capital_per_trade_paisa=10_000_000,
-        stop_lookback_bars=10,
+        stop_lookback_bars=20,
         resistance_lookback_sessions=252,
     ),
     DailyLongSpec(
@@ -81,7 +82,7 @@ DAILY_LONG_BASELINES: tuple[DailyLongSpec, ...] = (
         0,
         20,
         capital_per_trade_paisa=10_000_000,
-        stop_lookback_bars=10,
+        stop_lookback_bars=20,
         resistance_lookback_sessions=252,
     ),
     DailyLongSpec(
@@ -93,7 +94,7 @@ DAILY_LONG_BASELINES: tuple[DailyLongSpec, ...] = (
         0,
         15,
         capital_per_trade_paisa=10_000_000,
-        stop_lookback_bars=10,
+        stop_lookback_bars=5,
         resistance_lookback_sessions=252,
     ),
     DailyLongSpec(
@@ -105,7 +106,7 @@ DAILY_LONG_BASELINES: tuple[DailyLongSpec, ...] = (
         0,
         15,
         capital_per_trade_paisa=10_000_000,
-        stop_lookback_bars=10,
+        stop_lookback_bars=5,
         resistance_lookback_sessions=252,
     ),
     DailyLongSpec(

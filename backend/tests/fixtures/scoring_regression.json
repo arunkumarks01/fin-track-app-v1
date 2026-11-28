@@ -1,0 +1,73 @@
+{
+  "conviction_calibrated": {
+    "available_at": "2026-11-21T10:00:00+00:00",
+    "evaluated_through": "2026-11-21T10:00:00+00:00",
+    "minimum_observations": 30,
+    "observations": 50,
+    "status": "calibrated",
+    "win_probability_pct": 56.0,
+    "wins": 28
+  },
+  "conviction_none": {
+    "minimum_observations": 30,
+    "observations": 0,
+    "status": "uncalibrated",
+    "win_probability_pct": null
+  },
+  "conviction_uncalibrated": {
+    "minimum_observations": 60,
+    "observations": 50,
+    "status": "uncalibrated",
+    "win_probability_pct": null
+  },
+  "rsi_bounce_long": {
+    "direction": "long",
+    "evidence": [
+      {
+        "comparison": "<=",
+        "field": "rsi_pct",
+        "label": "Previous candle was on the other side",
+        "observed": 55,
+        "previous": true,
+        "result": "fail",
+        "threshold": 30,
+        "threshold_field": "rsi_low"
+      },
+      {
+        "comparison": ">",
+        "field": "rsi_pct",
+        "label": "Latest candle crossed the threshold",
+        "observed": 55,
+        "previous": false,
+        "result": "pass",
+        "threshold": 30,
+        "threshold_field": "rsi_low"
+      }
+    ],
+    "id": "rsi_bounce_long",
+    "invalidation": "RSI crosses back through the bounce threshold.",
+    "name": "RSI bounce",
+    "revision": 1,
+    "status": "no_match"
+  },
+  "year_breakout_long": {
+    "direction": "long",
+    "evidence": [
+      {
+        "comparison": ">",
+        "field": "close_paisa",
+        "label": "Close beyond the preceding 252 sessions",
+        "observed": 220000,
+        "previous": false,
+        "result": "pass",
+        "threshold": 218000,
+        "threshold_field": "prior_252_high_paisa"
+      }
+    ],
+    "id": "year_breakout_long",
+    "invalidation": "A daily close back inside the prior 252-session range.",
+    "name": "52-week breakout",
+    "revision": 1,
+    "status": "matched"
+  }
+}

@@ -45,7 +45,17 @@ async def test_persists_replay_inputs_fills_equity_and_metrics(db: Any) -> None:
         assumptions={"spec": spec.id, "slippage_bps": 0},
         now=now,
     )
-    await save_result(db, run_id, result, performance(result, 1_000_000))
+    await save_result(
+        db,
+        run_id,
+        result,
+        performance(result, 1_000_000),
+        strategy_id=spec.strategy_id,
+        strategy_revision=spec.revision,
+        end_day=now.date().replace(day=25),
+        cal_model_key="a" * 64,
+        now=now,
+    )
     run = await db.fetchrow("SELECT status,assumptions FROM app.backtest_runs WHERE id=$1", run_id)
     assert run["status"] == "completed"
     assert json.loads(run["assumptions"])["spec"] == spec.id
@@ -59,3 +69,11 @@ async def test_persists_replay_inputs_fills_equity_and_metrics(db: Any) -> None:
     assert equity_rows == 2
     assert fill_rows == 1
     assert ending == result.equity_curve[-1]
+    cal = await db.fetchrow(
+        "SELECT observations, wins FROM app.scoring_calibrations WHERE strategy_id=$1",
+        spec.strategy_id,
+    )
+    perf = performance(result, 1_000_000)
+    assert cal is not None
+    assert cal["observations"] == perf.closed_trades
+    assert cal["wins"] == perf.wins

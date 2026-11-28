@@ -18,6 +18,7 @@ from app.backtest.store import create_run, save_result
 from app.backtest.strategies import daily_long_spec
 from app.core.config import Settings
 from app.core.tradingdate import MARKET_TZ, canonical_daily_ts
+from app.scoring.calibration import model_key as calibration_model_key
 from app.scoring.rules import BUILT_INS
 
 
@@ -98,7 +99,8 @@ async def run_study(
             # Re-check warmup after filtering
             if len(warm) < minimum or not study:
                 raise ValueError(
-                    f"Insufficient verified history after NIFTY alignment: need {minimum} warm-up bars"
+                    "Insufficient verified history after NIFTY alignment:"
+                    f" need {minimum} warm-up bars"
                 )
             bars = tuple(warm + study)
             first = datetime.fromtimestamp(bars[0].t, MARKET_TZ).date()
@@ -109,7 +111,8 @@ async def run_study(
             expected_study = {t for t in benchmark if t >= study_start_ts}
             actual_study = {b.t for b in study}
             missing_study = expected_study - actual_study
-            _MAX_MISSING = 5  # allow minor bhavcopy gaps; > 5 likely means wrong symbol or no listing
+            # allow minor bhavcopy gaps; > 5 likely means wrong symbol or no listing
+            _MAX_MISSING = 5
             if len(missing_study) > _MAX_MISSING:
                 raise ValueError(
                     f"{len(missing_study)} NIFTY session(s) missing from stock in study period"
@@ -212,7 +215,19 @@ async def run_study(
             entry_plans=plans_v2 if is_v2_spec else None,
             atr_series=atr_v2 if is_v2_spec else None,
         )
-        await save_result(conn, run_id, result, performance(result, capital_paisa))
+        scoring_rule = next((s for s in BUILT_INS if s.id == spec.strategy_id), None)
+        cal_revision = scoring_rule.revision if scoring_rule else spec.revision
+        await save_result(
+            conn,
+            run_id,
+            result,
+            performance(result, capital_paisa),
+            strategy_id=spec.strategy_id,
+            strategy_revision=cal_revision,
+            end_day=end_day,
+            cal_model_key=calibration_model_key(settings),
+            now=now,
+        )
     except asyncio.CancelledError:
         await conn.execute(
             """UPDATE app.backtest_runs SET status='failed',detail='Study cancelled; rerun required'

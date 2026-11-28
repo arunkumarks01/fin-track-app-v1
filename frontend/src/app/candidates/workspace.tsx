@@ -1,11 +1,12 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, ListFilter, Search } from "lucide-react";
+import { ChevronRight, ListFilter, Search, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { type FormEvent, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { fetchSymbols } from "@/lib/charts";
 import {
   formatDecimal,
@@ -21,6 +22,7 @@ import {
   type CandidateMode,
   type CandidateReport,
   fetchCandidates,
+  fetchExplanation,
 } from "@/lib/scoring";
 
 import { SetupChart } from "./setup-chart";
@@ -124,7 +126,7 @@ export function CandidateWorkspace() {
   const [selected, select] = useState(INITIAL);
   const [picked, setPicked] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState(false);
-  const panel = useRef<HTMLElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const symbols = useQuery({ queryKey: ["symbols"], queryFn: fetchSymbols, staleTime: 300_000 });
   const query = useQuery({
     queryKey: ["candidates", selected],
@@ -198,25 +200,23 @@ export function CandidateWorkspace() {
 
       {/* Right: evaluate panel */}
       <div className="min-w-0 space-y-4">
-        <div className="flex flex-wrap items-end justify-between gap-4 border-b pb-4">
-          <div className="flex gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Pipeline">
-            {(["swing", "intraday"] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={selected.mode === mode}
-                onClick={() => change({ ...selected, mode })}
-                className="rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs"
-              >
-                {mode === "swing" ? "Swing" : "Intraday"}
-              </button>
-            ))}
-          </div>
+        <div className="flex flex-wrap items-end gap-4 border-b pb-4">
+          {result && (
+            <div className="flex items-baseline gap-1.5 py-1">
+              <span className="text-base font-semibold leading-none">
+                {result.symbol.replace(/^.*:/, "")}
+              </span>
+              <span className="text-xs text-muted-foreground">
+                · {result.interval === "D" ? "Daily" : "5-min"} ·{" "}
+                {result.latestBar === null ? "No candle" : time(result.latestBar, result.mode)}
+              </span>
+            </div>
+          )}
           <form
             onSubmit={submit}
-            className="flex flex-1 flex-wrap items-end justify-end gap-2 sm:flex-none"
+            className="ml-auto flex flex-wrap items-end gap-2"
           >
-            <label className="min-w-40 flex-1 text-xs font-medium">
+            <label className="min-w-36 flex-1 text-xs font-medium">
               <span className="mb-1 block">Symbol</span>
               <input
                 className={field}
@@ -231,6 +231,17 @@ export function CandidateWorkspace() {
                   <option key={item.symbol} value={item.symbol} />
                 ))}
               </datalist>
+            </label>
+            <label className="text-xs font-medium">
+              <span className="mb-1 block">Timeframe</span>
+              <select
+                className={field}
+                value={selected.mode}
+                onChange={(e) => change({ ...selected, mode: e.target.value as CandidateMode })}
+              >
+                <option value="swing">Swing</option>
+                <option value="intraday">Intraday</option>
+              </select>
             </label>
             <label className="text-xs font-medium">
               <span className="mb-1 block">Instrument</span>
@@ -264,52 +275,59 @@ export function CandidateWorkspace() {
           </p>
         )}
         {result && (
-          <div className="grid items-start gap-4 lg:grid-cols-[minmax(15rem,18rem)_minmax(0,1fr)]">
-            <section
-              aria-label="Candidate results"
-              className="overflow-hidden rounded-xl border bg-card"
-            >
-              <header className="border-b px-4 py-3">
-                <h2 className="font-semibold">{result.symbol.replace(/^.*:/, "")}</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {result.interval === "D" ? "Daily" : "5-minute"} ·{" "}
-                  {result.latestBar === null
-                    ? "No stored candle"
-                    : time(result.latestBar, result.mode)}
-                </p>
-              </header>
-              <div className="border-b px-4 py-2.5 text-xs font-medium">
-                {matches.length
-                  ? `${matches.length} qualified ${matches.length === 1 ? "setup" : "setups"}`
-                  : "No setups qualified"}
-              </div>
-              {matches.length > 0 && <ul className="divide-y">{matches.map(row)}</ul>}
-              {checks.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    aria-expanded={diagnostics}
-                    aria-controls="candidate-checks"
-                    onClick={() => setDiagnostics(!diagnostics)}
-                    className="flex w-full items-center gap-2 px-4 py-3 text-left text-sm text-muted-foreground hover:bg-muted/60"
-                  >
-                    <ListFilter aria-hidden className="size-4" /> Strategy checks{" "}
-                    <span className="ml-auto">{checks.length}</span>
-                  </button>
-                  <ul id="candidate-checks" hidden={!diagnostics} className="divide-y border-t">
-                    {checks.map(row)}
-                  </ul>
-                </>
+          <section aria-label="Candidate evaluation" className="overflow-hidden rounded-xl border bg-card">
+            {/* Strategy pill row */}
+            <div className="flex flex-wrap items-center gap-1.5 border-b px-3 py-2.5">
+              {matches.length === 0 && (
+                <span className="text-xs text-muted-foreground">No setups qualified</span>
               )}
-            </section>
-            <section
-              ref={panel}
-              tabIndex={-1}
-              aria-label="Setup explanation"
-              className="min-w-0 scroll-mt-20 rounded-xl border bg-card outline-none"
-            >
+              {matches.map((item) => {
+                const isActive = active?.id === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => inspect(item)}
+                    aria-pressed={isActive}
+                    className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-border transition-colors hover:bg-muted aria-pressed:bg-gain/10 aria-pressed:text-gain aria-pressed:ring-gain/30"
+                  >
+                    <span
+                      aria-hidden
+                      className={`size-1.5 rounded-full ${isActive ? "bg-gain" : "bg-muted-foreground/50"}`}
+                    />
+                    {item.name}
+                  </button>
+                );
+              })}
+              {checks.length > 0 && (
+                <button
+                  type="button"
+                  aria-expanded={diagnostics}
+                  aria-controls="candidate-checks"
+                  onClick={() => setDiagnostics(!diagnostics)}
+                  className="ml-auto inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-muted-foreground ring-1 ring-border hover:bg-muted aria-expanded:bg-muted"
+                >
+                  <ListFilter aria-hidden className="size-3.5" />
+                  Strategy checks · {checks.length}
+                </button>
+              )}
+            </div>
+
+            {/* Checks list (expandable) */}
+            {diagnostics && (
+              <ul
+                id="candidate-checks"
+                aria-label="Strategy checks"
+                className="divide-y border-b bg-muted/20"
+              >
+                {checks.map(row)}
+              </ul>
+            )}
+
+            {/* Full-width detail */}
+            <div ref={panel} tabIndex={-1} className="scroll-mt-20 outline-none">
               {active ? (
-                <CandidateDetail key={active.id} item={active} report={result} />
+                <CandidateDetail key={active.id} item={active} report={result} instrument={selected.instrument} />
               ) : (
                 <div className="px-5 py-6 sm:px-6">
                   <h2 className="text-lg font-semibold">No setups qualified</h2>
@@ -320,8 +338,8 @@ export function CandidateWorkspace() {
                   <DataNotes report={result} />
                 </div>
               )}
-            </section>
-          </div>
+            </div>
+          </section>
         )}
       </div>
     </div>
@@ -421,17 +439,136 @@ function DataNotes({ report }: { report: CandidateReport }) {
   );
 }
 
-function CandidateDetail({ item, report }: { item: Candidate; report: CandidateReport }) {
+function ConvictionChip({
+  conviction,
+  status,
+}: {
+  conviction: Candidate["conviction"];
+  status: Candidate["status"];
+}) {
+  const isCalibrated = conviction.probability !== null;
+  const obs = conviction.observations ?? 0;
+
+  const chip = isCalibrated ? (
+    <span className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium ring-1 bg-gain/10 text-gain ring-gain/30">
+      {formatPct(conviction.probability!)} win rate
+      <span className="text-gain/70">· {formatInt(obs)} trades</span>
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium ring-1 bg-muted text-muted-foreground ring-border">
+      Uncalibrated
+      {status === "matched" && (
+        <span className="opacity-60">· {formatInt(obs)}/{formatInt(conviction.minimum ?? 0)}</span>
+      )}
+    </span>
+  );
+
+  const hasTooltip =
+    status === "matched" &&
+    (conviction.evaluatedThrough != null ||
+      (isCalibrated && conviction.wins != null));
+
+  if (!hasTooltip) return chip;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button type="button" className="cursor-default">
+          {chip}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="left" className="max-w-56 space-y-1 text-xs">
+        {isCalibrated && conviction.wins != null && (
+          <p>
+            <strong>{conviction.wins}</strong> wins · <strong>{obs - conviction.wins}</strong> losses
+          </p>
+        )}
+        {conviction.evaluatedThrough && (
+          <p className="text-muted-foreground">
+            Through {formatIstDateTime(conviction.evaluatedThrough)}
+          </p>
+        )}
+        {!isCalibrated && (
+          <p className="text-muted-foreground">
+            Run backtests to build calibration data
+          </p>
+        )}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function ExplainPanel({
+  symbol,
+  strategyId,
+  mode,
+  instrument,
+}: {
+  symbol: string;
+  strategyId: string;
+  mode: CandidateMode;
+  instrument: CandidateInstrument;
+}) {
+  const [requested, setRequested] = useState(false);
+  const { data, isFetching } = useQuery({
+    queryKey: ["explain", symbol, strategyId, mode, instrument],
+    queryFn: ({ signal }) => fetchExplanation(symbol, strategyId, mode, instrument, signal),
+    enabled: requested,
+    staleTime: 4 * 60 * 60 * 1000,
+    retry: false,
+  });
+
+  if (!requested) {
+    return (
+      <button
+        type="button"
+        onClick={() => setRequested(true)}
+        className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
+      >
+        <Sparkles aria-hidden className="size-3.5" />
+        Explain this setup
+      </button>
+    );
+  }
+
+  if (isFetching) {
+    return (
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground animate-pulse">
+        <Sparkles aria-hidden className="size-3.5" />
+        Generating explanation…
+      </div>
+    );
+  }
+
+  if (!data) return null;
+
+  return (
+    <div className="rounded-lg border bg-muted/30 px-4 py-3 text-sm leading-relaxed">
+      <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <Sparkles aria-hidden className="size-3" />
+        AI explanation · Based on today&apos;s setup
+      </p>
+      <p>{data}</p>
+    </div>
+  );
+}
+
+function CandidateDetail({ item, report, instrument }: { item: Candidate; report: CandidateReport; instrument: CandidateInstrument }) {
   const [status, statusColor] = STATUS[item.status];
   const { conviction, contract } = item;
   return (
     <div className="space-y-5 p-4 sm:p-5">
       <header>
-        <p className={`text-xs font-semibold ${statusColor}`}>{status}</p>
-        <h2 className="mt-1 text-xl font-semibold tracking-tight">{item.name}</h2>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {report.symbol} · {direction(item)}
-        </p>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className={`text-xs font-semibold ${statusColor}`}>{status}</p>
+            <h2 className="mt-1 text-xl font-semibold tracking-tight">{item.name}</h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {report.symbol} · {direction(item)}
+            </p>
+          </div>
+          <ConvictionChip conviction={conviction} status={item.status} />
+        </div>
         <p className="mt-3 text-sm leading-relaxed">{explanation(item)}</p>
         {item.invalidation && (
           <p className="mt-2 text-sm text-muted-foreground">
@@ -439,6 +576,14 @@ function CandidateDetail({ item, report }: { item: Candidate; report: CandidateR
           </p>
         )}
       </header>
+      {item.status === "matched" && (
+        <ExplainPanel
+          symbol={report.symbol}
+          strategyId={item.id}
+          mode={report.mode}
+          instrument={instrument}
+        />
+      )}
       {item.status === "matched" && <TradePlanPanel plan={item.tradePlan} />}
       {item.status === "matched" && item.tradePlan?.status === "draft" && !item.contract && (
         <Button asChild size="sm" variant="outline">
@@ -511,21 +656,6 @@ function CandidateDetail({ item, report }: { item: Candidate; report: CandidateR
           </table>
         </div>
       </details>
-      <section className="border-t pt-3" aria-label="Historical outcomes">
-        <h3 className="text-sm font-semibold">Historical outcomes</h3>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {conviction.probability === null
-            ? "Uncalibrated"
-            : `${formatPct(conviction.probability)} historical win rate`}
-          {item.status === "matched" &&
-            ` · ${formatInt(conviction.observations ?? 0)} evaluated outcomes`}
-          {conviction.probability === null &&
-            item.status === "matched" &&
-            ` · Minimum ${formatInt(conviction.minimum ?? 0)}`}
-          {conviction.evaluatedThrough &&
-            ` · Evaluated through ${formatIstDateTime(conviction.evaluatedThrough)}`}
-        </p>
-      </section>
       <DataNotes report={report} />
     </div>
   );

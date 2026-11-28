@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
@@ -15,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.cache import Cache
 from app.scoring.parameters import ScoringParameters
+
+log = logging.getLogger(__name__)
 
 
 class Classification(BaseModel):
@@ -44,6 +47,8 @@ async def groq_complete(
                 "temperature": 0,
             },
         )
+    if not resp.is_success:
+        log.warning("groq_complete %d: %s", resp.status_code, resp.text[:300])
     resp.raise_for_status()
     content: str = resp.json()["choices"][0]["message"]["content"]
     if not content or len(content) > 4096:
@@ -87,12 +92,56 @@ def make_complete(
     groq_model: str,
     http: httpx.AsyncClient,
 ) -> Callable[[str, float], Awaitable[str]]:
-    """Return Groq API callable if key is set, Claude CLI subprocess otherwise."""
+    """Return Groq JSON callable if key is set, Claude CLI subprocess otherwise."""
     if groq_api_key:
+
         async def _groq(prompt: str, deadline: float) -> str:
             return await groq_complete(groq_api_key, groq_model, http, prompt, deadline)
 
         return _groq
+    return claude
+
+
+async def groq_complete_text(
+    api_key: str,
+    model: str,
+    http: httpx.AsyncClient,
+    prompt: str,
+    deadline_seconds: float,
+) -> str:
+    """Plain-text Groq completion (no JSON mode) for the explainer."""
+    async with asyncio.timeout(deadline_seconds):
+        resp = await http.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": model,
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": 400,
+                "temperature": 0.3,
+            },
+        )
+    if not resp.is_success:
+        log.warning("groq_complete_text %d: %s", resp.status_code, resp.text[:300])
+    resp.raise_for_status()
+    content: str = resp.json()["choices"][0]["message"]["content"]
+    if not content or len(content) > 4096:
+        raise ValueError("Groq gave no valid result")
+    return content
+
+
+def make_text_complete(
+    groq_api_key: str | None,
+    groq_model: str,
+    http: httpx.AsyncClient,
+) -> Callable[[str, float], Awaitable[str]]:
+    """Return Groq plain-text callable if key is set, Claude CLI subprocess otherwise."""
+    if groq_api_key:
+
+        async def _groq_text(prompt: str, deadline: float) -> str:
+            return await groq_complete_text(groq_api_key, groq_model, http, prompt, deadline)
+
+        return _groq_text
     return claude
 
 

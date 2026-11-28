@@ -173,7 +173,7 @@ class TestFetchContractSpec:
         """FUT instrument maps to 'fut' contract type with lot size as multiplier."""
 
         class FakeConn:
-            async def fetchrow(self, _query: str, *args: object) -> dict:
+            async def fetchrow(self, _query: str, *args: object) -> dict[str, object]:
                 return {
                     "instrument_type": "FUT",
                     "expiry": __import__("datetime").date(2026, 12, 29),
@@ -194,7 +194,7 @@ class TestFetchContractSpec:
         """CE instrument maps to 'opt_ce' with strike and lot size."""
 
         class FakeConn:
-            async def fetchrow(self, _query: str, *args: object) -> dict:
+            async def fetchrow(self, _query: str, *args: object) -> dict[str, object]:
                 return {
                     "instrument_type": "CE",
                     "expiry": __import__("datetime").date(2026, 12, 29),

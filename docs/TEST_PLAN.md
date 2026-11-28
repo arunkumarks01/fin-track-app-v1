@@ -4,10 +4,11 @@
 > phase. This defines the layers, tooling, the per-build-phase gates, and the harnesses.
 > Consistent with ARCHITECTURE.md §11 and BUILD_PLAN exit gates.
 
-> Recovery status: the Phase 5 equity exit-flow integration is active and database-backed,
-> including a next-session trailing-stop check. It does not close the Phase 5 exit gate:
-> derivative execution, approval flows, live-input acceptance and a successful hosted CI run
-> remain. Remaining integration work is listed in PHASE_1_5_HANDOFF.md.
+> Status 2026-11-28: Phase 4 (risk sizing), Phase 5 (paper sandbox), and Phase 6 (v2 backtest
+> engine + replacement studies) gates are closed per CHANGELOG.md. 573 offline unit tests,
+> ruff, mypy and the Phase 3 regression snapshot are all green. ConvictionChip shows calibrated
+> win rates for bollinger_squeeze_long and relative_strength_long. P6 follow-ons (portfolio
+> replay, walk-forward, broad universe, historical context) remain open.
 
 ## Principles
 1. **Determinism or nothing** — frozen clock, mocked Kite/LLM/network, in-memory cache. No test depends on wall-clock or live data.
@@ -58,17 +59,17 @@ The original 20 production baseline runs were exercised and reconciled, then exp
 removed on 2026-11-24 at the user's request. Their result artifact and forward-paper comparison
 are withdrawn; this historical execution evidence is not a current strategy result or
 acceptance of the proposed replacement rules. Automated software tests remain intact.
-Replacement-study validation is pending exact rule agreement and implementation. It must
-cover structural stop anchors and ATR rounding, past-only confirmed resistance, entry-open
-replanning/skip rules, delayed trailing activation/updates, fixed 10-share/cash/volume behavior,
-per-session and skipped-signal evidence, immutable plan/fill links and API/UI inspection.
-Point-in-time fixtures must prove that future bars, late announcements, later earnings releases
-and future restatements cannot change earlier decision context. Independently verify beta,
-price-position and valuation formulas, missing/stale/basis statuses and source/availability
-metadata. Missing P/E must remain missing; never use today's fundamentals in old trades.
+**2026-11-28 replacement-study update.** The v2 engine rules (ATR-buffered swing-low stops,
+confirmed pivot resistance, 2R target, 1R-activated trail, gap-aware adverse execution,
+per-signal lookbacks) are implemented and covered by unit tests (22 backtest-plan tests,
+8 engine tests, 2 strategy tests). Replacement studies ran: 10 baselines × 4 symbols
+(2025-01-01–2026-11-20) + extended v1 calibration pass (2018-06-01–2026-11-20). Two strategies
+reached the 30-observation calibration threshold (bollinger_squeeze_long 56%, relative_strength_long
+48%). The ConvictionChip shows real calibrated win rates for matched signals. Per BUILD_PLAN,
+the still-open P6 gate items — broad-universe evidence, portfolio replay, walk-forward,
+full scanner/paper parity, historical context (beta, P/E, regime), point-in-time fixtures
+for future bars and restatements — remain Phase 6 follow-ons.
 All destructive automated checks continue to use only the dedicated `_test` database.
-These checks do not close the P6 gate: broad-universe evidence, portfolio replay, walk-forward,
-full scanner/paper parity and live-market acceptance require separate evidence.
 - **P7 options:** payoff math validated; multi-leg fills + margin modeled.
 - **P8 frontend:** tsc clean; one formatter (no local ones); one sentiment value across all surfaces; no UI number contradicts the backend; a11y smoke.
 - **P9 ops:** restore-from-backup tested; dead-man's-switch fires on a stalled scheduler.

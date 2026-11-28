@@ -90,41 +90,59 @@ def run_daily_long(
             else:
                 price = adverse_price(bar.open, "buy", config)
                 qty = max(1, spec.capital_per_trade_paisa // price) if is_v2 else quantity
-                amount = min(qty, budget)
-                charge = sum(fees(price * amount, "buy", config).values())
-                if amount and price * amount + charge <= cash:
-                    cash -= price * amount + charge
-                    held, cost = amount, price * amount + charge
-                    budget -= amount
-                    fills.append(Fill(day, "buy", amount, price, charge, None, "signal"))
-                    if is_v2 and plan_v2 is not None:
-                        stop = plan_v2.stop_paisa
-                        if stop >= price:
-                            # plan stop above/at entry (gap-up); revert to safe 1% bps floor
-                            stop = max(1, price * 9900 // BPS)
-                        one_r = price - stop
-                        min_target = price + 2 * one_r
-                        above = [r for r in plan_v2.resistance_candidates if r >= min_target]
-                        target = above[0] if above else min_target
-                        entry_price_v2 = price
-                        one_r_v2 = one_r
-                        trail_active_v2 = False
-                    else:
-                        stop = max(1, price * (BPS - spec.stop_loss_bps) // BPS)
-                        target = (price * (BPS + spec.target_bps) + BPS - 1) // BPS
-                    entry = Instruction(
-                        symbol=symbol,
-                        side="buy",
-                        kind="market",
-                        quantity=amount,
-                        risk_stop_paisa=stop,
-                        risk_target_paisa=target,
+                # v2: pre-screen resistance before committing to a fill.
+                # BUILD_PLAN rule: nearest overhead resistance must be ≥ 2R or absent entirely.
+                # If a pivot exists above entry but < 2R, the trade is rejected.
+                v2_blocked = False
+                if is_v2 and plan_v2 is not None:
+                    pre_stop = (
+                        plan_v2.stop_paisa
+                        if plan_v2.stop_paisa < price
+                        else max(1, price * 9900 // BPS)
                     )
-                    highest, holding, liquidation = price, 0, None
-                else:
-                    amount = 0
-                if amount < qty:
-                    expired += 1
+                    pre_1r = price - pre_stop
+                    pre_min_target = price + 2 * pre_1r
+                    overhead = [r for r in plan_v2.resistance_candidates if r > price]
+                    if overhead and overhead[0] < pre_min_target:
+                        # Nearest overhead pivot is below the 2R threshold — reject entry.
+                        v2_blocked = True
+                        expired += 1
+                if not v2_blocked:
+                    amount = min(qty, budget)
+                    charge = sum(fees(price * amount, "buy", config).values())
+                    if amount and price * amount + charge <= cash:
+                        cash -= price * amount + charge
+                        held, cost = amount, price * amount + charge
+                        budget -= amount
+                        fills.append(Fill(day, "buy", amount, price, charge, None, "signal"))
+                        if is_v2 and plan_v2 is not None:
+                            stop = plan_v2.stop_paisa
+                            if stop >= price:
+                                # plan stop above/at entry (gap-up); revert to safe 1% bps floor
+                                stop = max(1, price * 9900 // BPS)
+                            one_r = price - stop
+                            min_target = price + 2 * one_r
+                            above = [r for r in plan_v2.resistance_candidates if r >= min_target]
+                            target = above[0] if above else min_target
+                            entry_price_v2 = price
+                            one_r_v2 = one_r
+                            trail_active_v2 = False
+                        else:
+                            stop = max(1, price * (BPS - spec.stop_loss_bps) // BPS)
+                            target = (price * (BPS + spec.target_bps) + BPS - 1) // BPS
+                        entry = Instruction(
+                            symbol=symbol,
+                            side="buy",
+                            kind="market",
+                            quantity=amount,
+                            risk_stop_paisa=stop,
+                            risk_target_paisa=target,
+                        )
+                        highest, holding, liquidation = price, 0, None
+                    else:
+                        amount = 0
+                    if amount < qty:
+                        expired += 1
         if held and entry is not None:
             reason, base = liquidation, bar.open
             if reason is None and holding >= spec.max_holding_sessions:

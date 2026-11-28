@@ -4,6 +4,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
 import { fetchSymbols } from "@/lib/charts";
 import { formatInt, formatPct, formatRupees } from "@/lib/format";
 import {
@@ -226,17 +234,52 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
                   {blocked && " · Paper trading paused"}
                 </p>
               </div>
-              <Button
-                disabled={locked || !!blocked}
-                onClick={() =>
-                  void act(
-                    () => stepPaper(account.account.id, account.account.cursor, token.trim()),
-                    "Replay advanced by one NSE session.",
-                  )
-                }
-              >
-                Advance one session
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Sheet>
+                  <SheetTrigger asChild>
+                    <Button variant="outline" disabled={locked || !!blocked}>
+                      Queue order
+                    </Button>
+                  </SheetTrigger>
+                  <SheetContent className="w-full overflow-y-auto sm:max-w-md">
+                    <SheetHeader>
+                      <SheetTitle>Queue a paper order</SheetTitle>
+                    </SheetHeader>
+                    <div className="mt-4">
+                      <OrderForm
+                        key={account.account.id}
+                        symbol={symbol}
+                        account={account}
+                        locked={locked || !!blocked}
+                        queue={async (key, order) => {
+                          const ok = await act(
+                            () => queuePaper(account.account.id, key, order, token.trim()),
+                            "Paper order queued. Advance one session to evaluate it.",
+                          );
+                          return ok;
+                        }}
+                        onSuccess={() => {}}
+                      />
+                    </div>
+                    <div className="mt-4">
+                      <SheetClose asChild>
+                        <Button variant="ghost" className="w-full">Close</Button>
+                      </SheetClose>
+                    </div>
+                  </SheetContent>
+                </Sheet>
+                <Button
+                  disabled={locked || !!blocked}
+                  onClick={() =>
+                    void act(
+                      () => stepPaper(account.account.id, account.account.cursor, token.trim()),
+                      "Replay advanced by one NSE session.",
+                    )
+                  }
+                >
+                  Advance one session
+                </Button>
+              </div>
             </div>
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {[
@@ -255,34 +298,36 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
             </dl>
           </section>
 
-          <div className="grid items-start gap-4 lg:grid-cols-[minmax(16rem,23rem)_minmax(0,1fr)]">
-            <OrderForm
-              key={account.account.id}
-              symbol={symbol}
-              account={account}
-              locked={locked || !!blocked}
-              queue={(key, order) =>
-                act(
-                  () => queuePaper(account.account.id, key, order, token.trim()),
-                  "Paper order queued. Advance one session to evaluate it.",
-                )
-              }
-            />
-            <div className="grid min-w-0 gap-4">
+          <div className="grid gap-4">
               <DataTable
                 title="Positions"
-                columns={["Symbol", "Shares", "Cost incl. fees", "Last mark", "Mark date"]}
+                columns={["Symbol", "Qty", "Avg price", "Current", "P&L", "P&L %"]}
                 empty="No open positions"
               >
-                {account.positions.map((p) => (
-                  <tr key={p.symbol}>
-                    <td>{p.symbol}</td>
-                    <td>{formatInt(p.quantity)}</td>
-                    <td>{formatRupees(p.cost)}</td>
-                    <td>{formatRupees(p.mark)}</td>
-                    <td>{p.day}</td>
-                  </tr>
-                ))}
+                {account.positions.map((p) => {
+                  const avgPrice = p.quantity > 0 ? Math.round(p.cost / p.quantity) : 0;
+                  const currentValue = p.mark * p.quantity;
+                  const pnl = currentValue - p.cost;
+                  const pnlPct = p.cost > 0 ? pnl / p.cost : 0;
+                  const pnlColor = pnl > 0 ? "text-gain" : pnl < 0 ? "text-loss" : "";
+                  return (
+                    <tr key={p.symbol}>
+                      <td>
+                        {p.symbol}
+                        <span className="block text-xs text-muted-foreground">{p.day}</span>
+                      </td>
+                      <td className="tabular-nums">{formatInt(p.quantity)}</td>
+                      <td className="tabular-nums">{formatRupees(avgPrice)}</td>
+                      <td className="tabular-nums">{formatRupees(p.mark)}</td>
+                      <td className={`tabular-nums ${pnlColor}`}>
+                        {pnl > 0 ? "▲ " : pnl < 0 ? "▼ " : "– "}{formatRupees(Math.abs(pnl))}
+                      </td>
+                      <td className={`tabular-nums ${pnlColor}`}>
+                        {pnl > 0 ? "▲ " : pnl < 0 ? "▼ " : "– "}{formatPct(Math.abs(pnlPct) * 100, 2)}
+                      </td>
+                    </tr>
+                  );
+                })}
               </DataTable>
               <DataTable
                 title="Orders"
@@ -358,7 +403,6 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
                   </tr>
                 ))}
               </DataTable>
-            </div>
           </div>
         </>
       )}
@@ -405,11 +449,13 @@ function OrderForm({
   account,
   locked,
   queue,
+  onSuccess,
 }: {
   symbol?: string;
   account: PaperOverview;
   locked: boolean;
   queue: (id: string, order: Order) => Promise<boolean>;
+  onSuccess?: () => void;
 }) {
   const [input, setInput] = useState(symbol ?? "NSE:RELIANCE");
   const symbols = useQuery({ queryKey: ["symbols"], queryFn: fetchSymbols, staleTime: 300_000 });
@@ -452,15 +498,14 @@ function OrderForm({
       const fingerprint = JSON.stringify(order);
       if (intent.current?.fingerprint !== fingerprint)
         intent.current = { fingerprint, key: crypto.randomUUID() };
-      if (await queue(intent.current.key, order)) intent.current = null;
+      if (await queue(intent.current.key, order)) { intent.current = null; onSuccess?.(); }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Check the order fields.");
     }
   }
 
   return (
-    <form onSubmit={submit} className={`${PANEL} grid gap-3`}>
-      <h2 className="font-semibold">Queue a paper order</h2>
+    <form onSubmit={submit} className="grid gap-4">
       <label className={label}>
         NSE symbol
         <input

@@ -116,7 +116,7 @@ export function AppSidebar() {
       </SidebarContent>
       <SidebarFooter>
         <p className="px-2 text-sm text-sidebar-foreground/60 group-data-[collapsible=icon]:hidden">
-          Phase 1 · data foundation. Paper only.
+          Phase 5–6 · paper sandbox + backtest. Paper only.
         </p>
         <CollapseButton />
       </SidebarFooter>

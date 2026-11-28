@@ -44,7 +44,8 @@ from app.db.policies import apply_storage_policies
 from app.db.pool import create_pool
 from app.db.retention import CLEANUP_JOB_ID, ticks_cleanup_job
 from app.sandbox import forward as forward_scan
-from app.scoring.news_research import NewsResearch, make_complete
+from app.scoring.explainer import Explainer
+from app.scoring.news_research import NewsResearch, make_complete, make_text_complete
 from app.scoring.scans import scan_universe
 
 __version__ = "0.0.1"
@@ -195,6 +196,11 @@ def create_app(
                 app.state.cache,
                 cfg.scoring,
                 make_complete(groq_key, cfg.scoring.groq_model, http),
+            )
+            app.state.explainer = Explainer(
+                app.state.cache,
+                cfg.scoring,
+                make_text_complete(groq_key, cfg.scoring.groq_model, http),
             )
             app.state.http = http
             app.state.kite_sessions = sessions

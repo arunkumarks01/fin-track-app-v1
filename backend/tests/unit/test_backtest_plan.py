@@ -211,6 +211,98 @@ def test_entry_plan_stop_cannot_be_zero_or_negative() -> None:
 
 
 # ---------------------------------------------------------------------------
+# 2R target selection
+# ---------------------------------------------------------------------------
+
+
+def test_2r_fallback_when_no_resistance_candidates() -> None:
+    """When resistance_candidates is empty the engine must use 2R target, not reject."""
+    # entry=10000, stop=9500 → 1R=500, 2R target=11000
+    plan = EntryPlan(stop_paisa=9500, resistance_candidates=())
+    bars_data = [bar(i, o=10000, h=10100, low=9900, c=10000) for i in range(20)]
+    result = run_daily_long(
+        bars_data,
+        [Signal("year_breakout_long", 1, bars_data[18].t)],
+        _SPEC_V2,
+        "NSE:AAA",
+        START,
+        50_000_000,
+        0,
+        MODEL,
+        entry_plans={bars_data[18].t: plan},
+        atr_series={bars_data[18].t: 400},
+    )
+    # Should enter (not expire) because no blocking resistance exists
+    assert any(f.side == "buy" for f in result.fills)
+    # target on the fill's Instruction is not directly observable from Replay,
+    # but entry must have happened (not expired)
+    assert result.expired == 0
+
+
+def test_resistance_above_2r_is_used_as_target() -> None:
+    """When a qualifying pivot resistance ≥ 2R exists the trade must enter and use it."""
+    # entry=10000, stop=9500 → 1R=500, 2R=11000; resistance at 12000 (above 2R)
+    plan = EntryPlan(stop_paisa=9500, resistance_candidates=(12_000,))
+    bars_data = [bar(i, o=10000, h=10100, low=9900, c=10000) for i in range(20)]
+    result = run_daily_long(
+        bars_data,
+        [Signal("year_breakout_long", 1, bars_data[18].t)],
+        _SPEC_V2,
+        "NSE:AAA",
+        START,
+        50_000_000,
+        0,
+        MODEL,
+        entry_plans={bars_data[18].t: plan},
+        atr_series={bars_data[18].t: 400},
+    )
+    assert any(f.side == "buy" for f in result.fills)
+    assert result.expired == 0
+
+
+def test_resistance_below_2r_rejects_entry() -> None:
+    """When the nearest overhead pivot is < 2R the engine must expire the signal (not fill)."""
+    # entry=10000, stop=9500 → 1R=500, 2R target=11000; pivot at 10600 (above entry, below 2R)
+    plan = EntryPlan(stop_paisa=9500, resistance_candidates=(10_600,))
+    bars_data = [bar(i, o=10000, h=10100, low=9900, c=10000) for i in range(20)]
+    result = run_daily_long(
+        bars_data,
+        [Signal("year_breakout_long", 1, bars_data[18].t)],
+        _SPEC_V2,
+        "NSE:AAA",
+        START,
+        50_000_000,
+        0,
+        MODEL,
+        entry_plans={bars_data[18].t: plan},
+        atr_series={bars_data[18].t: 400},
+    )
+    assert result.fills == ()
+    assert result.expired == 1
+
+
+def test_resistance_below_entry_does_not_reject() -> None:
+    """A pivot strictly below entry price is not overhead resistance and must not block entry."""
+    # pivot at 9800 < 10000 (below entry) — should be ignored
+    plan = EntryPlan(stop_paisa=9500, resistance_candidates=(9_800,))
+    bars_data = [bar(i, o=10000, h=10100, low=9900, c=10000) for i in range(20)]
+    result = run_daily_long(
+        bars_data,
+        [Signal("year_breakout_long", 1, bars_data[18].t)],
+        _SPEC_V2,
+        "NSE:AAA",
+        START,
+        50_000_000,
+        0,
+        MODEL,
+        entry_plans={bars_data[18].t: plan},
+        atr_series={bars_data[18].t: 400},
+    )
+    assert any(f.side == "buy" for f in result.fills)
+    assert result.expired == 0
+
+
+# ---------------------------------------------------------------------------
 # v2 engine: ₹1 lakh floor sizing
 # ---------------------------------------------------------------------------
 
@@ -324,3 +416,35 @@ def test_v2_trail_activates_at_one_r_profit() -> None:
     sells = [f for f in result.fills if f.side == "sell"]
     # Should exit on bar 20 due to trailing stop (not held all the way to max_holding)
     assert any(f.reason in ("stop_hit", "target_hit") for f in sells)
+
+
+def test_v2_gap_through_stop_exit_price_is_bar_open_not_stop() -> None:
+    """
+    Gap-aware adverse execution (BUILD_PLAN approved rule):
+    when bar.open < stop (gap-down through the stop level), the exit price must be
+    the bar open, NOT the stop level.  With slippage_bps=0: price = min(open, stop) = open.
+    """
+    # entry at bar 19, open=10000, stop=9500 (1R=500); no resistance → 2R fallback
+    plan = EntryPlan(stop_paisa=9500, resistance_candidates=())
+    bars_data: list[Bar] = [bar(i, o=10000, h=10100, low=9900, c=10000) for i in range(19)]
+    # signal bar idx 18; entry happens on bar 19
+    bars_data.append(bar(19, o=10000, h=10100, low=9900, c=10000))
+    # bar 20: gap-down open=9000 < stop=9500
+    bars_data.append(bar(20, o=9000, h=9200, low=8800, c=9100))
+    result = run_daily_long(
+        bars_data,
+        [Signal("year_breakout_long", 2, bars_data[18].t)],
+        _SPEC_V2,
+        "NSE:AAA",
+        START,
+        50_000_000,
+        0,
+        MODEL,
+        entry_plans={bars_data[18].t: plan},
+        atr_series={bars_data[18].t: 400},
+    )
+    sells = [f for f in result.fills if f.side == "sell"]
+    assert len(sells) == 1
+    assert sells[0].reason == "stop_hit"
+    # slippage=0 → price = min(bar.open=9000, stop=9500) = 9000
+    assert sells[0].price_paisa == 9000

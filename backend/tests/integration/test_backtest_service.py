@@ -145,8 +145,20 @@ async def test_real_signals_persisted_results_api_and_failure_boundaries(
 
         bars, _ = await verified_daily_history(db, SYMBOL, START, END)
         replay = run_daily_long(bars, [], specs[0], SYMBOL, START, 1_000_000, 10, settings.paper)
+        from datetime import UTC, datetime
+
         with pytest.raises(ValueError, match="writable"):
-            await save_result(db, result["run"]["id"], replay, performance(replay, 1_000_000))
+            await save_result(
+                db,
+                result["run"]["id"],
+                replay,
+                performance(replay, 1_000_000),
+                strategy_id=specs[0].strategy_id,
+                strategy_revision=specs[0].revision,
+                end_day=END,
+                cal_model_key="a" * 64,
+                now=datetime.now(UTC),
+            )
         assumptions = json.loads(
             await db.fetchval(
                 "SELECT assumptions FROM app.backtest_runs WHERE id=$1", result["run"]["id"]

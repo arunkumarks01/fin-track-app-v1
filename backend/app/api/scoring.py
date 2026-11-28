@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.api.analytics import _as_of
 from app.data.candles import CandleRequestError, UnknownSymbol
+from app.scoring.explainer import Explainer
 from app.scoring.news_research import NewsResearch, stored_news
 from app.scoring.reports import candidate_report, save_strategy, serialize_strategy, strategy_rows
 from app.scoring.rules import BUILT_INS, Instrument, Mode, Strategy
@@ -97,6 +98,68 @@ async def store_strategy(request: Request, change: StrategyInput) -> dict[str, i
     if revision is None:
         raise HTTPException(409, detail="Use the next revision of this strategy")
     return {"revision": revision}
+
+
+@router.get("/explain")
+async def explain_candidate(
+    request: Request,
+    symbol: Symbol,
+    strategy_id: Annotated[str, Query(pattern=r"^[a-z][a-z0-9_]{0,63}$")],
+    mode: Mode = "swing",
+    instrument: Instrument = "underlying",
+    as_of: datetime | None = None,
+) -> dict[str, Any]:
+    """Return a plain-English explanation for a matched candidate. Fail-closed."""
+    if not request.app.state.settings.scoring_news_enabled:
+        return {"explanation": None, "reason": "Explainer requires SCORING_NEWS_ENABLED"}
+    anchor = _as_of(request, as_of)
+    symbol = symbol.upper()
+    settings = request.app.state.settings
+    research: NewsResearch = request.app.state.scoring_news
+    explainer: Explainer = request.app.state.explainer
+    try:
+        async with (
+            request.app.state.pool.acquire() as conn,
+            conn.transaction(isolation="repeatable_read", readonly=True),
+        ):
+            result = await candidate_report(
+                conn,
+                symbol,
+                mode,
+                anchor,
+                settings,
+                instrument,
+                include_trade_plans=True,
+            )
+            sources = await stored_news(conn, symbol, anchor, settings.scoring)
+    except (CandleRequestError, UnknownSymbol, ValueError) as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+
+    evaluation = next(
+        (e for e in result.get("evaluations", []) if e.get("id") == strategy_id),
+        None,
+    )
+    if evaluation is None or evaluation.get("status") != "matched":
+        return {"explanation": None, "reason": "Strategy is not matched for this symbol"}
+
+    news = research.status(symbol, sources) if sources else None
+    as_of_date = anchor.strftime("%Y-%m-%d")
+    text = await explainer.explain(
+        symbol=symbol,
+        strategy_id=strategy_id,
+        mode=mode,
+        instrument=instrument,
+        strategy_name=evaluation.get("name", strategy_id),
+        direction=evaluation.get("direction", ""),
+        explanation=evaluation.get("explanation", ""),
+        invalidation=evaluation.get("invalidation"),
+        evidence=evaluation.get("evidence", []),
+        trade_plan=evaluation.get("trade_plan"),
+        conviction=evaluation.get("conviction"),
+        news=news,
+        as_of_date=as_of_date,
+    )
+    return {"explanation": text}
 
 
 @router.post("/news")

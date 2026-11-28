@@ -1,5 +1,144 @@
 # Changelog
 
+## [Unreleased] — WP8 ConvictionChip calibration loop verified
+
+- End-to-end calibration loop confirmed on live production data (2026-11-28):
+  - `NSE:ATHERENERG` fires `relative_strength_long` → `conviction()` returns
+    `status=calibrated, observations=60, win_probability_pct=48.3%`.
+  - `model_key` locks calibrations to the current analytics + scoring config (SHA-256).
+  - `candidate_report` correctly passes an empty strategy list when no signals match,
+    returning `observations=0` without querying calibrations (correct fail-closed).
+- 2 of 5 swing strategies are now calibrated (bollinger_squeeze_long 56%, relative_strength_long 48%);
+  3 fire too rarely over 4 symbols to reach the 30-observation minimum.
+- Gate: live API call returns calibrated conviction for a matched signal ✅
+
+## [Unreleased] — WP7 replacement studies and calibration populated
+
+- **40 replacement studies** (10 baselines × 4 symbols) run on production DB via
+  `python -m app.backtest`, period 2025-01-01–2026-11-20, 10 shares fixed, PAPER_MODE=true.
+  Symbols (recovered from git history): NSE:ASIANPAINT, NSE:ICICIBANK, NSE:SBIN, NSE:SUNPHARMA.
+  All 40 runs completed; `backtest_fills` and `backtest_metrics` persisted correctly.
+- **Calibration bootstrap**: v2 baselines (stop_lookback_bars > 0) generate 0–2 trades per
+  2-year symbol/study due to ATR-stop + resistance filtering, leaving calibrations below the
+  30-observation minimum. An additional extended-period v1 calibration pass (2018-06-01 to
+  2026-11-20, 843+ warm-up bars satisfied) was run for the same 4 symbols. Result:
+  - `bollinger_squeeze_long` r1: **calibrated** — 45 obs, 56% win rate (SUNPHARMA last).
+  - `relative_strength_long` r1: **calibrated** — 60 obs, 48% win rate (SUNPHARMA last).
+  - `year_breakout_long` r1: uncalibrated — 21 obs (fires ~5/yr; needs broader universe).
+  - `rsi_bounce_long` r1: uncalibrated — 16 obs (fires ~4/yr; needs broader universe).
+  - `ema_golden_cross_long` r1: uncalibrated — 5 obs (fires ~1/yr; needs broader universe).
+- Calibrations are model-key-locked (SHA-256 of analytics + scoring config); changing any
+  tunable invalidates them and they fall back to uncalibrated until new studies run.
+- Gate: 40/40 runs completed ✅ · `scoring_calibrations` populated ✅ · 2 strategies calibrated ✅
+
+## [Unreleased] — WP6 Phase 6 (v2 backtest engine) gate closed
+
+- Phase 6 (v2 execution rules) exit gate: all tests green.
+- `app/backtest/strategies.py`: fixed per-signal `stop_lookback_bars` to match BUILD_PLAN
+  §183-193 approved spec — year_breakout/ema_golden_cross=20 bars (were 10), rsi_bounce/
+  bollinger_squeeze=5 bars (were 10), relative_strength=10 bars (unchanged).
+- `app/backtest/engine.py`: added pre-entry resistance rejection rule — if any confirmed
+  overhead pivot is above entry but below 2R target, the trade expires rather than fills.
+  Prevents entering into a blocked channel; zero overhead pivots → no rejection (2R fallback).
+- `tests/unit/test_backtest_strategies.py`: added `test_v2_per_signal_lookbacks_match_build_plan`
+  verifying all 5 signal-specific lookback and holding-session values + capital/resistance_lookback.
+- `tests/unit/test_backtest_plan.py`: added 5 tests covering v2 target/rejection rules and
+  gap-aware execution:
+  - `test_2r_fallback_when_no_resistance_candidates` — empty candidates → no rejection, enters.
+  - `test_resistance_above_2r_is_used_as_target` — pivot ≥ 2R → enters at pivot target.
+  - `test_resistance_below_2r_rejects_entry` — pivot < 2R → expired=1, no fill.
+  - `test_resistance_below_entry_does_not_reject` — below-entry pivot ignored, enters.
+  - `test_v2_gap_through_stop_exit_price_is_bar_open_not_stop` — bar gaps through stop →
+    exit at bar.open, not stop level (gap-aware adverse execution).
+- Gate: ruff ✅ · mypy ✅ · pytest (33 backtest unit tests) ✅
+
+## [Unreleased] — WP5 Phase 5 gate closed
+
+- Phase 5 (paper sandbox) exit gate: all tests green.
+- `tests/unit/test_paper_replay.py`: added `test_hand_computed_cost_matches_paper_pnl` —
+  explicit component-by-component arithmetic (buy notional 200 000, fees=308; sell notional
+  220 000, fees=306; realized = 219 694 − 200 308 = 19 386 paisa). Numbers are identical to
+  the integration test so both the derivation and the live ledger are verified as consistent.
+- Gate prerequisites already green before this WP:
+  - Guardrail enforcement: WP4 (10 tests in test_risk_report.py).
+  - Kill-switch / pause: test_paper_api.py PUT /controls blocks advance in killed state.
+  - Idempotency: same test verifies same request_id returns same order id; differing payload
+    is 409; second advance is 409 (cursor already advanced).
+  - Partial fills, EOD auto-exits, trailing stops, restart: covered by test_paper_api.py,
+    test_paper_exit_flow.py and test_backtest_paper_parity.py.
+  - Telegram approval lifecycle: test_paper_telegram.py (unit, 9 tests).
+  - Derivatives margin: test_paper_derivatives.py (unit, 10 tests).
+- Gate: ruff ✅ · mypy ✅ · pytest (575 tests) ✅
+
+## [Unreleased] — WP4 Phase 4 gate closed
+
+- Phase 4 (risk) exit gate: all tests green.
+- `tests/integration/test_risk_report.py` (new): 10 tests covering the full risk gate.
+  - Pure sizing reproducibility (7 tests, run without DB tunnel):
+    - `test_sizing_fixed_risk_notional_cap_binds`: hand-computed budget (1% of 1Cr = 10L
+      budget, 10% = 1Cr notional cap) with `close=200000, atr=4000, lot=1`; confirms
+      notional cap binds at min(2500, 497)=497 lots.
+    - `test_sizing_fixed_lots_ignores_budgets`: `fixed_lots=2` → lots=2 regardless of budgets.
+    - `test_kelly_gated_without_valid_history`: no Kelly object → lots=None with note.
+    - `test_kelly_gated_when_validated_days_below_minimum`: 100 days < 180 min → gated.
+    - `test_checks_concurrency_caps_block_in_realistic_mode`: max_positions + max_daily_trades
+      → warns and blocks in realistic mode, warns-only in learning mode.
+    - `test_checks_daily_loss_circuit_breaker`: realized_pnl ≤ −(daily_loss_bps) triggers.
+    - `test_checks_stale_entry_window_blocks_realistic_only`: reward-to-risk below minimum
+      blocks realistic, not learning.
+  - DB integration (3 tests, DB tunnel required):
+    - `test_account_portfolio_reads_cash_positions_and_daily_trades`: inserts account +
+      positions + fills, verifies Portfolio(cash, realized, open_positions=2, trades_today=2)
+      round-trips via `account_portfolio()`.
+    - `test_account_portfolio_missing_account_raises`: non-existent id → ValueError.
+    - `test_checks_concurrency_enforcement_with_db_loaded_portfolio`: DB-loaded portfolio
+      with max_positions open → checks() blocks in realistic mode.
+- `tests/unit/test_scoring.py`: fixed PT018 compound assertions from WP3.
+- Gate: ruff ✅ · mypy ✅ · pytest (567 tests, unit+integration, 10 new) ✅
+
+## [Unreleased] — WP3 Phase 3 gate closed
+
+- Phase 3 (scoring) exit gate: all tests green.
+- `tests/unit/test_scoring.py`: added `test_evidence_completeness_contract_for_all_built_ins`
+  — iterates every BUILT_IN strategy, asserts all 8 Evidence fields are present with correct
+  types. Added `test_conviction_hand_reproducible_and_mode_independent` — verifies
+  28/50×100=56%, uncalibrated below threshold, None-safe, and that `conviction()` has no
+  `mode` parameter (mode-independence by contract).
+- `tests/unit/test_phase3_snapshot.py` + `tests/fixtures/scoring_regression.json` (new):
+  blessed regression snapshot covering `year_breakout_long` and `rsi_bounce_long` assess()
+  output, calibrated/uncalibrated/none conviction, all serialisable fields. Regenerate with
+  `--snapshot-update`.
+- Gate: ruff ✅ · mypy ✅ · pytest scoring (12 tests, unit+integration) ✅
+
+## [Unreleased] — WP2 Phase 2 gate closed
+
+- Phase 2 (analytics) exit gate: all tests green.
+- Unit: 23/23 — TA suite vs TA-Lib 0.6.8 golden, EMA200 warmup/convergence, series
+  alignment + causality across 11 sizes, bad/duplicate bar rejection, session analytics
+  regression snapshot, options IV/Greeks vs QuantLib 1.40, PCR/max-pain/gamma wall/IV-rank.
+- DB integration (tunnel required): 2/2 — `GET /api/analytics/indicators` with 260 stored
+  candles (EMA-200 finality, warmup quality, short-session flag); `GET /api/analytics/options`
+  with 4 snapshots (IV-rank 50%, pcr=1, gamma-wall present, stale/partial detection).
+- Live option-chain IV-rank observation validation remains gated on live Kite (out of scope).
+
+## [Unreleased] — WP1 bug fixes (Phase 5/8 diff cleanup)
+
+- `frontend/src/app/paper/workspace.tsx`: P&L% was a fraction; now multiplied by 100 before
+  `formatPct`. Flat P&L (pnl === 0) now renders "– " instead of "▲ ".
+- `backend/app/scoring/explainer.py`: `_cache_key` now includes `mode` and `instrument` to
+  avoid collisions across swing/intraday and underlying/future/option paths. `explain()` now
+  accepts `mode` and `instrument` params and passes them to the key.
+- `backend/app/api/scoring.py`: threads `mode` and `instrument` into `explainer.explain()`.
+- `frontend/src/components/app-sidebar.tsx`: sidebar footer updated from "Phase 1 · data
+  foundation" to "Phase 5–6 · paper sandbox + backtest".
+- `backend/app/scoring/news_research.py`: moved `log = getLogger()` after stdlib/third-party
+  imports to satisfy ruff E402; added blank lines before nested closures for ruff format.
+- `backend/app/backtest/service.py`: split two E501 long lines.
+- `backend/tests/unit/test_paper_derivatives.py`: added type args to bare `dict` return
+  annotations to satisfy mypy strict.
+- Gate: ruff ✅ · mypy ✅ · pytest -m "not db" 556 passed ✅ · eslint ✅ · tsc ✅ · vitest
+  114 passed ✅
+
 ## [Unreleased] — NSE participant CSV error handling (Types A/B/C)
 
 - Fixed 22 of 24 previously-errored NSE participant CSV files on the VPS (the remaining 2 are

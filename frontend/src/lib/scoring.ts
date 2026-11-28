@@ -67,6 +67,7 @@ function candidate(value: unknown) {
       probability: number(conviction.win_probability_pct),
       observations: number(conviction.observations),
       minimum: number(conviction.minimum_observations),
+      wins: number(conviction.wins ?? null),
       evaluatedThrough: conviction.evaluated_through ? when(conviction.evaluated_through) : null,
     },
     evidence: list(item.evidence).map((value) => {
@@ -148,4 +149,19 @@ export async function fetchCandidates(
     );
   }
   return parseCandidates(body);
+}
+
+export async function fetchExplanation(
+  symbol: string,
+  strategyId: string,
+  mode: CandidateMode,
+  instrument: CandidateInstrument,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const query = new URLSearchParams({ symbol, strategy_id: strategyId, mode, instrument });
+  const response = await fetch(`/api/scoring/explain?${query}`, { signal, cache: "no-store" });
+  if (!response.ok) return null;
+  const body = await response.json().catch(() => null);
+  if (!body || typeof body !== "object") return null;
+  return typeof body.explanation === "string" ? body.explanation : null;
 }
