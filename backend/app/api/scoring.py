@@ -14,7 +14,7 @@ from app.scoring.explainer import Explainer
 from app.scoring.news_research import NewsResearch, stored_news
 from app.scoring.reports import candidate_report, save_strategy, serialize_strategy, strategy_rows
 from app.scoring.rules import BUILT_INS, Instrument, Mode, Strategy
-from app.scoring.scans import scan_history
+from app.scoring.scans import scan_history, scan_universe
 from app.scoring.score import score_candidate
 
 router = APIRouter(prefix="/api/scoring")
@@ -182,7 +182,7 @@ async def research_news(request: Request, symbol: Symbol) -> dict[str, Any]:
 
 
 @router.get("/scans")
-async def scan(request: Request, mode: Mode = "swing") -> dict[str, Any]:
+async def scans_history(request: Request, mode: Mode = "swing") -> dict[str, Any]:
     async with request.app.state.pool.acquire() as conn:
         history = await scan_history(conn, mode)
     return {
@@ -190,3 +190,12 @@ async def scan(request: Request, mode: Mode = "swing") -> dict[str, Any]:
         "latest": history[0] if history else None,
         "history": history,
     }
+
+
+@router.post("/scan", status_code=202)
+async def trigger_scan(request: Request, mode: Mode = "swing") -> dict[str, Any]:
+    """Trigger an on-demand scan for the given mode. Auth-protected (mutating)."""
+    settings = request.app.state.settings
+    as_of = _as_of(request, None)
+    result = await scan_universe(request.app.state.pool, settings, as_of, mode)
+    return result
