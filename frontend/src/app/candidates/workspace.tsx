@@ -45,6 +45,11 @@ const INSTRUMENTS: Record<CandidateInstrument, string> = {
   option: "Options",
 };
 
+const KIND_LABEL: Record<"equity" | "index", string> = {
+  equity: "Stock",
+  index: "Index",
+};
+
 const VALUE_LABELS: Record<string, string> = {
   close_paisa: "The close",
   prior_252_high_paisa: "the prior 52-week high",
@@ -178,7 +183,11 @@ export function CandidateWorkspace() {
         <span className="min-w-0 flex-1">
           <span className="block font-medium">{item.name}</span>
           <span className="mt-0.5 block text-xs text-muted-foreground">
-            {direction(item)} · {item.contract?.type ?? INSTRUMENTS[selected.instrument]}
+            {direction(item)} ·{" "}
+            {item.contract?.type ??
+              (selected.instrument === "underlying" && result?.kind
+                ? KIND_LABEL[result.kind]
+                : INSTRUMENTS[selected.instrument])}
           </span>
         </span>
         {item.status !== "matched" && (

@@ -11,6 +11,7 @@ type ScanMatch = {
   symbol: string;
   strategies: string[];
   score: number | null;
+  kind: "equity" | "index";
 };
 
 function ScorePill({ score }: { score: number }) {
@@ -87,7 +88,11 @@ function parseHistory(value: unknown): SavedScan[] {
           ? (match.score as Record<string, unknown>).total
           : null;
       const score = typeof rawScore === "number" ? rawScore : null;
-      return { symbol: match.symbol, strategies, score };
+      const kind =
+        "kind" in match && (match.kind === "equity" || match.kind === "index")
+          ? match.kind
+          : "equity";
+      return { symbol: match.symbol, strategies, score, kind: kind as "equity" | "index" };
     });
     const rawRegime =
       "regime" in report && report.regime && typeof report.regime === "object"
@@ -248,7 +253,14 @@ export function UniverseScan({
                       className="flex w-full flex-col gap-1 border-l-2 border-transparent px-3 py-2.5 text-left hover:bg-muted/60 aria-pressed:border-primary aria-pressed:bg-primary/8"
                     >
                       <span className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold">{ticker(match.symbol)}</span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="text-sm font-semibold">{ticker(match.symbol)}</span>
+                          {match.kind === "index" && (
+                            <span className="rounded bg-primary/10 px-1 py-0.5 text-[10px] font-medium text-primary">
+                              INDEX
+                            </span>
+                          )}
+                        </span>
                         {match.score !== null && <ScorePill score={match.score} />}
                       </span>
                       {match.score !== null && (

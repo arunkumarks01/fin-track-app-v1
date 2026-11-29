@@ -94,6 +94,7 @@ export function parseCandidates(body: unknown) {
   const fundamentals = result.fundamentals === null ? null : record(result.fundamentals);
   return {
     symbol: text(result.symbol),
+    kind: result.kind === "index" ? ("index" as const) : ("equity" as const),
     mode: choice(result.mode, ["swing", "intraday"] as const),
     interval: text(result.interval),
     source: text(result.source),

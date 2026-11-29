@@ -39,8 +39,8 @@ async def scan_universe(
 
     async with pool.acquire() as conn:
         symbols = await conn.fetch(
-            "SELECT symbol FROM app.universe WHERE active AND kind = 'equity' "
-            "AND symbol LIKE 'NSE:%' ORDER BY symbol"
+            "SELECT symbol, kind FROM app.universe WHERE active AND kind IN ('equity', 'index') "
+            "AND symbol LIKE 'NSE:%' ORDER BY kind, symbol"
         )
         if await conn.fetchval(
             "SELECT 1 FROM app.scoring_scans WHERE mode=$1 AND as_of=$2", mode, slot
@@ -50,7 +50,7 @@ async def scan_universe(
                 "stopped_reason": "This scan is already stored",
             }
         if not symbols:
-            return {"stopped_reason": "No active NSE equities in the universe"}
+            return {"stopped_reason": "No active NSE equities or indices in the universe"}
 
         # Compute regime once for the whole scan (avoids N identical DB queries).
         regime = await compute_regime(conn, as_of, settings)

@@ -88,6 +88,9 @@ async def candidate_report(
     paper_account_id: int | None = None,
     regime: RegimeContext | None = None,
 ) -> dict[str, Any]:
+    universe_kind: str = (
+        await conn.fetchval("SELECT kind FROM app.universe WHERE symbol = $1", symbol) or "equity"
+    )
     market = await indicator_report(
         conn,
         symbol,
@@ -236,6 +239,7 @@ async def candidate_report(
     )
     return {
         "symbol": symbol,
+        "kind": universe_kind,
         "mode": mode,
         "instrument": instrument,
         "interval": market["interval"],
