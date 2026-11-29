@@ -13,6 +13,23 @@ type ScanMatch = {
   score: number | null;
 };
 
+function ScorePill({ score }: { score: number }) {
+  const color =
+    score >= 60
+      ? "bg-gain/15 text-gain ring-gain/30"
+      : score >= 35
+        ? "bg-warn/15 text-warn ring-warn/30"
+        : "bg-muted text-muted-foreground ring-border";
+  return (
+    <span
+      className={`shrink-0 rounded px-1.5 py-0.5 text-xs font-bold tabular-nums ring-1 ${color}`}
+    >
+      {score}
+      <span className="ml-0.5 font-normal opacity-60">/100</span>
+    </span>
+  );
+}
+
 type SavedScan = {
   asOf: string;
   evaluated: number;
@@ -188,17 +205,27 @@ export function UniverseScan({
                         setExpanded(false);
                       }}
                       aria-pressed={isSelected}
-                      className="flex w-full flex-col gap-0.5 border-l-2 border-transparent px-3 py-2.5 text-left hover:bg-muted/60 aria-pressed:border-primary aria-pressed:bg-primary/8"
+                      className="flex w-full flex-col gap-1 border-l-2 border-transparent px-3 py-2.5 text-left hover:bg-muted/60 aria-pressed:border-primary aria-pressed:bg-primary/8"
                     >
                       <span className="flex items-center justify-between gap-2">
                         <span className="text-sm font-semibold">{ticker(match.symbol)}</span>
-                        {match.score !== null && (
-                          <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-primary">
-                            {match.score}
-                          </span>
-                        )}
+                        {match.score !== null && <ScorePill score={match.score} />}
                       </span>
-                      <span className="line-clamp-2 text-xs text-muted-foreground">
+                      {match.score !== null && (
+                        <span className="block h-1 w-full overflow-hidden rounded-full bg-muted">
+                          <span
+                            className={`block h-full rounded-full transition-all ${
+                              match.score >= 60
+                                ? "bg-gain"
+                                : match.score >= 35
+                                  ? "bg-warn"
+                                  : "bg-muted-foreground/40"
+                            }`}
+                            style={{ width: `${match.score}%` }}
+                          />
+                        </span>
+                      )}
+                      <span className="line-clamp-1 text-xs text-muted-foreground">
                         {match.strategies.join(" · ")}
                       </span>
                     </button>
