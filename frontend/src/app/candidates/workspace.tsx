@@ -21,6 +21,7 @@ import {
   type CandidateInstrument,
   type CandidateMode,
   type CandidateReport,
+  type CandidateScore,
   fetchCandidates,
   fetchExplanation,
 } from "@/lib/scoring";
@@ -212,10 +213,7 @@ export function CandidateWorkspace() {
               </span>
             </div>
           )}
-          <form
-            onSubmit={submit}
-            className="ml-auto flex flex-wrap items-end gap-2"
-          >
+          <form onSubmit={submit} className="ml-auto flex flex-wrap items-end gap-2">
             <label className="min-w-36 flex-1 text-xs font-medium">
               <span className="mb-1 block">Symbol</span>
               <input
@@ -274,8 +272,12 @@ export function CandidateWorkspace() {
             {query.error.message}
           </p>
         )}
+        {result && result.score && matches.length > 0 && <ScoreBreakdown score={result.score} />}
         {result && (
-          <section aria-label="Candidate evaluation" className="overflow-hidden rounded-xl border bg-card">
+          <section
+            aria-label="Candidate evaluation"
+            className="overflow-hidden rounded-xl border bg-card"
+          >
             {/* Strategy pill row */}
             <div className="flex flex-wrap items-center gap-1.5 border-b px-3 py-2.5">
               {matches.length === 0 && (
@@ -327,7 +329,12 @@ export function CandidateWorkspace() {
             {/* Full-width detail */}
             <div ref={panel} tabIndex={-1} className="scroll-mt-20 outline-none">
               {active ? (
-                <CandidateDetail key={active.id} item={active} report={result} instrument={selected.instrument} />
+                <CandidateDetail
+                  key={active.id}
+                  item={active}
+                  report={result}
+                  instrument={selected.instrument}
+                />
               ) : (
                 <div className="px-5 py-6 sm:px-6">
                   <h2 className="text-lg font-semibold">No setups qualified</h2>
@@ -458,15 +465,16 @@ function ConvictionChip({
     <span className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium ring-1 bg-muted text-muted-foreground ring-border">
       Uncalibrated
       {status === "matched" && (
-        <span className="opacity-60">· {formatInt(obs)}/{formatInt(conviction.minimum ?? 0)}</span>
+        <span className="opacity-60">
+          · {formatInt(obs)}/{formatInt(conviction.minimum ?? 0)}
+        </span>
       )}
     </span>
   );
 
   const hasTooltip =
     status === "matched" &&
-    (conviction.evaluatedThrough != null ||
-      (isCalibrated && conviction.wins != null));
+    (conviction.evaluatedThrough != null || (isCalibrated && conviction.wins != null));
 
   if (!hasTooltip) return chip;
 
@@ -480,7 +488,8 @@ function ConvictionChip({
       <TooltipContent side="left" className="max-w-56 space-y-1 text-xs">
         {isCalibrated && conviction.wins != null && (
           <p>
-            <strong>{conviction.wins}</strong> wins · <strong>{obs - conviction.wins}</strong> losses
+            <strong>{conviction.wins}</strong> wins · <strong>{obs - conviction.wins}</strong>{" "}
+            losses
           </p>
         )}
         {conviction.evaluatedThrough && (
@@ -489,9 +498,7 @@ function ConvictionChip({
           </p>
         )}
         {!isCalibrated && (
-          <p className="text-muted-foreground">
-            Run backtests to build calibration data
-          </p>
+          <p className="text-muted-foreground">Run backtests to build calibration data</p>
         )}
       </TooltipContent>
     </Tooltip>
@@ -553,7 +560,63 @@ function ExplainPanel({
   );
 }
 
-function CandidateDetail({ item, report, instrument }: { item: Candidate; report: CandidateReport; instrument: CandidateInstrument }) {
+function ScoreBreakdown({ score }: { score: CandidateScore | null }) {
+  if (!score) return null;
+  const pct = Math.round((score.total / score.maxTotal) * 100);
+  return (
+    <section aria-label="Candidate score" className="rounded-xl border bg-card">
+      <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
+        <span className="text-sm font-semibold">Score</span>
+        <div className="flex items-baseline gap-1.5">
+          <span className="text-2xl font-bold tabular-nums">{score.total}</span>
+          <span className="text-xs text-muted-foreground">/ {score.maxTotal}</span>
+          <span className="ml-1 text-xs text-muted-foreground">({pct}%)</span>
+        </div>
+      </div>
+      <div className="divide-y">
+        {score.stages.map((stage) => {
+          const fill = Math.max(0, Math.round((stage.points / stage.maxPoints) * 100));
+          const pointColor =
+            stage.points > 0
+              ? "text-gain"
+              : stage.points < 0
+                ? "text-loss"
+                : "text-muted-foreground";
+          return (
+            <div key={stage.name} className="flex items-start gap-3 px-4 py-2.5">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-medium">{stage.label}</p>
+                <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full bg-primary/60 transition-all"
+                    style={{ width: `${fill}%` }}
+                  />
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">{stage.detail}</p>
+              </div>
+              <span className={`shrink-0 text-sm font-semibold tabular-nums ${pointColor}`}>
+                {stage.points > 0 ? `+${stage.points}` : stage.points}
+                <span className="ml-1 font-normal text-muted-foreground text-xs">
+                  / {stage.maxPoints}
+                </span>
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function CandidateDetail({
+  item,
+  report,
+  instrument,
+}: {
+  item: Candidate;
+  report: CandidateReport;
+  instrument: CandidateInstrument;
+}) {
   const [status, statusColor] = STATUS[item.status];
   const { conviction, contract } = item;
   return (

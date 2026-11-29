@@ -125,9 +125,32 @@ export function parseCandidates(body: unknown) {
       tradeDate: text(fundamentals.trade_date),
     },
     evaluations: list(result.evaluations).map(candidate),
+    score: parseScore(result.score),
   };
 }
 
+function parseStageScore(value: unknown) {
+  const s = record(value);
+  return {
+    name: text(s.name),
+    label: text(s.label),
+    points: s.points as number,
+    maxPoints: s.max_points as number,
+    detail: text(s.detail),
+  };
+}
+
+function parseScore(value: unknown) {
+  if (value == null) return null;
+  const s = record(value);
+  return {
+    total: s.total as number,
+    maxTotal: s.max_total as number,
+    stages: list(s.stages).map(parseStageScore),
+  };
+}
+
+export type CandidateScore = NonNullable<ReturnType<typeof parseScore>>;
 export type CandidateReport = ReturnType<typeof parseCandidates>;
 
 export async function fetchCandidates(

@@ -7,11 +7,17 @@ import { useState } from "react";
 import { formatIstDateTime } from "@/lib/format";
 import { type CandidateMode } from "@/lib/scoring";
 
+type ScanMatch = {
+  symbol: string;
+  strategies: string[];
+  score: number | null;
+};
+
 type SavedScan = {
   asOf: string;
   evaluated: number;
   unavailable: string[];
-  matches: { symbol: string; strategies: string[] }[];
+  matches: ScanMatch[];
 };
 
 function parseHistory(value: unknown): SavedScan[] {
@@ -52,7 +58,12 @@ function parseHistory(value: unknown): SavedScan[] {
           throw new Error("Invalid scan strategy.");
         return entry.name;
       });
-      return { symbol: match.symbol, strategies };
+      const rawScore =
+        "score" in match && match.score != null && typeof match.score === "object"
+          ? (match.score as Record<string, unknown>).total
+          : null;
+      const score = typeof rawScore === "number" ? rawScore : null;
+      return { symbol: match.symbol, strategies, score };
     });
     return {
       asOf: report.as_of,
@@ -135,9 +146,7 @@ export function UniverseScan({
       {history.isPending && (
         <p className="px-3 py-4 text-xs text-muted-foreground">Loading scan…</p>
       )}
-      {history.error && (
-        <p className="px-3 py-4 text-xs text-loss">{history.error.message}</p>
-      )}
+      {history.error && <p className="px-3 py-4 text-xs text-loss">{history.error.message}</p>}
       {!history.isPending && !history.error && reports.length === 0 && (
         <p className="px-3 py-4 text-xs text-muted-foreground">No scans yet.</p>
       )}
@@ -166,9 +175,7 @@ export function UniverseScan({
             aria-label="Matching stocks"
           >
             {report.matches.length === 0 ? (
-              <li className="px-3 py-4 text-xs text-muted-foreground">
-                No matches in this scan.
-              </li>
+              <li className="px-3 py-4 text-xs text-muted-foreground">No matches in this scan.</li>
             ) : (
               report.matches.map((match) => {
                 const isSelected = match.symbol === selectedSymbol;
@@ -183,7 +190,14 @@ export function UniverseScan({
                       aria-pressed={isSelected}
                       className="flex w-full flex-col gap-0.5 border-l-2 border-transparent px-3 py-2.5 text-left hover:bg-muted/60 aria-pressed:border-primary aria-pressed:bg-primary/8"
                     >
-                      <span className="text-sm font-semibold">{ticker(match.symbol)}</span>
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold">{ticker(match.symbol)}</span>
+                        {match.score !== null && (
+                          <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-primary">
+                            {match.score}
+                          </span>
+                        )}
+                      </span>
                       <span className="line-clamp-2 text-xs text-muted-foreground">
                         {match.strategies.join(" · ")}
                       </span>

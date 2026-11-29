@@ -11,6 +11,7 @@ from app.core.tradingdate import MARKET_TZ
 from app.data.candles import UnknownSymbol
 from app.scoring.reports import candidate_report
 from app.scoring.rules import Mode
+from app.scoring.score import score_candidate
 
 
 async def scan_universe(
@@ -61,7 +62,11 @@ async def scan_universe(
             continue
         qualified = [e for e in evaluated["evaluations"] if e["status"] == "matched"]
         if qualified:
-            matches.append({**evaluated, "evaluations": qualified})
+            ctx = evaluated.pop("_ctx", {})
+            # score has news=None in scan context (news not fetched during bulk scan)
+            score = score_candidate(qualified, ctx, news=None)
+            matches.append({**evaluated, "evaluations": qualified, "score": score.to_dict()})
+    matches.sort(key=lambda m: m["score"]["total"], reverse=True)
     report = {
         "as_of": slot.isoformat(),
         "mode": mode,

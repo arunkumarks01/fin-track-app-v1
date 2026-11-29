@@ -15,6 +15,7 @@ from app.scoring.news_research import NewsResearch, stored_news
 from app.scoring.reports import candidate_report, save_strategy, serialize_strategy, strategy_rows
 from app.scoring.rules import BUILT_INS, Instrument, Mode, Strategy
 from app.scoring.scans import scan_history
+from app.scoring.score import score_candidate
 
 router = APIRouter(prefix="/api/scoring")
 Symbol = Annotated[str, Query(pattern=r"^[A-Za-z]+:[A-Za-z0-9 .&_-]{1,64}$")]
@@ -65,7 +66,7 @@ async def candidates(
         raise HTTPException(404, detail="Symbol is not in the universe") from exc
     except ValueError as exc:
         raise HTTPException(404, detail=str(exc)) from exc
-    result["news"] = (
+    news_dict = (
         research.status(symbol, sources)
         if settings.scoring_news_enabled
         else {
@@ -73,6 +74,11 @@ async def candidates(
             "reason": "News provider is disabled",
         }
     )
+    result["news"] = news_dict
+    # Recompute score now that we have actual news sentiment.
+    ctx = result.pop("_ctx", {})
+    matched = [e for e in result["evaluations"] if e["status"] == "matched"]
+    result["score"] = score_candidate(matched, ctx, news_dict).to_dict()
     return result
 
 

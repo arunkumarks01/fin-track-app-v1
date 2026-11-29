@@ -14,6 +14,7 @@ from app.risk.report import attach_plans
 from app.scoring.calibration import conviction, model_key
 from app.scoring.contracts import futures_candidate, option_candidate
 from app.scoring.rules import BUILT_INS, Instrument, Mode, Strategy, Value, assess
+from app.scoring.score import score_candidate
 
 _BUILT_IN_IDS = frozenset(strategy.id for strategy in BUILT_INS)
 
@@ -207,6 +208,8 @@ async def candidate_report(
             settings,
             paper_account_id,
         )
+    matched = [e for e in evaluations if e["status"] == "matched"]
+    score = score_candidate(matched, current, news=None)
     return {
         "symbol": symbol,
         "mode": mode,
@@ -226,6 +229,10 @@ async def candidate_report(
         if fundamentals
         else None,
         "evaluations": evaluations,
+        # _ctx is stripped at the API boundary; scan_universe uses it to recompute
+        # score after sorting without news (news is not available in the scan loop).
+        "_ctx": current,
+        "score": score.to_dict(),
     }
 
 

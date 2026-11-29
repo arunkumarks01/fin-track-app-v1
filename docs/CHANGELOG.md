@@ -1,5 +1,31 @@
 # Changelog
 
+## [Unreleased] — Composite candidate score (signal / volume / trend / news)
+
+- New `app/scoring/score.py`: pure, deterministic four-stage scoring function.
+  - **Signal quality** (0–40 pts): 1 matched strategy → 20, 2 → 30, 3+ → 40.
+  - **Relative volume** (0–20 pts): ≥2.0x → 20, ≥1.5x → 15, ≥1.2x → 10, ≥1.0x → 5, <1.0x → 0.
+  - **Trend alignment** (0–20 pts): close > EMA50 > EMA200 → 20; close > EMA50 → 10;
+    ADX ≥ 25 bonus +5 (only when EMA alignment is positive; capped at 20).
+  - **News sentiment** (−10–20 pts): positive + material event → 20, positive → 10,
+    neutral / unavailable → 0, negative → −10. Total is clamped to ≥ 0.
+- `candidate_report()` computes score with `news=None` and returns it (plus `_ctx` for the
+  API route to recompute with actual classified news). `api/scoring.py` strips `_ctx`,
+  calls `score_candidate()` with the live `news_dict`, and replaces `result["score"]`.
+- `scan_universe()` pops `_ctx`, computes score with `news=None`, attaches it to each match,
+  and sorts matches by score descending before writing to `scoring_scans`. Scan results are
+  now ranked by composite score instead of alphabetically.
+- **28 unit tests** in `tests/unit/test_score.py` cover all stage thresholds, edge cases
+  (missing data, no EMA history, negative-news clamp-to-zero), and `to_dict()` round-trip.
+- Frontend (`src/lib/scoring.ts`): added `parseScore()` / `CandidateScore` type; `parseCandidates`
+  now exposes `score` on `CandidateReport`.
+- `universe-scan.tsx`: scan list shows a numeric score badge (blue pill, right-aligned) on
+  each match; matches arrive sorted by score from the backend.
+- `workspace.tsx`: `ScoreBreakdown` card renders above the strategy-evaluation panel when
+  signals are matched — shows total (e.g. "55 / 100 (55%)"), a progress bar per stage, label,
+  detail text, and points (`+20 / 40` etc.). Visible for any matched symbol.
+- No LLM involved; no calibration / win-rate input (Phase 10 follow-on).
+
 ## [Unreleased] — WP8 ConvictionChip calibration loop verified
 
 - End-to-end calibration loop confirmed on live production data (2026-11-28):
