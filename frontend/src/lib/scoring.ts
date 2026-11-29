@@ -157,9 +157,7 @@ function parseScore(value: unknown) {
         ? (s.regime_label as "bull" | "neutral" | "caution" | "bear")
         : null,
     setupType:
-      typeof s.setup_type === "string"
-        ? (s.setup_type as "BREAKOUT" | "PULLBACK" | "NONE")
-        : null,
+      typeof s.setup_type === "string" ? (s.setup_type as "BREAKOUT" | "PULLBACK" | "NONE") : null,
     stages: list(s.stages).map(parseStageScore),
   };
 }
@@ -201,4 +199,26 @@ export async function fetchExplanation(
   const body = await response.json().catch(() => null);
   if (!body || typeof body !== "object") return null;
   return typeof body.explanation === "string" ? body.explanation : null;
+}
+
+export async function askQuestion(
+  symbol: string,
+  strategyId: string,
+  mode: CandidateMode,
+  instrument: CandidateInstrument,
+  question: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const query = new URLSearchParams({
+    symbol,
+    strategy_id: strategyId,
+    mode,
+    instrument,
+    question: question.trim().slice(0, 300),
+  });
+  const response = await fetch(`/api/scoring/ask?${query}`, { signal, cache: "no-store" });
+  if (!response.ok) return null;
+  const body = await response.json().catch(() => null);
+  if (!body || typeof body !== "object") return null;
+  return typeof body.answer === "string" ? body.answer : null;
 }

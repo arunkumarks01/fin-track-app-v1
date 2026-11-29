@@ -169,6 +169,74 @@ async def explain_candidate(
     return {"explanation": text}
 
 
+@router.get("/ask")
+async def ask_about_candidate(
+    request: Request,
+    symbol: Symbol,
+    strategy_id: Annotated[str, Query(pattern=r"^[a-z][a-z0-9_]{0,63}$")],
+    question: Annotated[str, Query(max_length=300)],
+    mode: Mode = "swing",
+    instrument: Instrument = "underlying",
+    as_of: datetime | None = None,
+) -> dict[str, Any]:
+    """Answer a follow-up question about a matched candidate. Fail-closed."""
+    if not request.app.state.settings.scoring_news_enabled:
+        return {"answer": None, "reason": "Explainer requires SCORING_NEWS_ENABLED"}
+    question = question.strip()
+    if not question:
+        return {"answer": None, "reason": "Empty question"}
+    anchor = _as_of(request, as_of)
+    symbol = symbol.upper()
+    settings = request.app.state.settings
+    explainer: Explainer = request.app.state.explainer
+    try:
+        async with (
+            request.app.state.pool.acquire() as conn,
+            conn.transaction(isolation="repeatable_read", readonly=True),
+        ):
+            result = await candidate_report(
+                conn,
+                symbol,
+                mode,
+                anchor,
+                settings,
+                instrument,
+                include_trade_plans=True,
+            )
+    except (CandleRequestError, UnknownSymbol, ValueError) as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+
+    evaluation = next(
+        (e for e in result.get("evaluations", []) if e.get("id") == strategy_id),
+        None,
+    )
+    if evaluation is None or evaluation.get("status") != "matched":
+        return {"answer": None, "reason": "Strategy is not matched for this symbol"}
+
+    # Retrieve the cached explanation text if available to give Q&A better context
+    from app.scoring.explainer import _cache_key as _explain_key
+
+    explain_key = _explain_key(symbol, strategy_id, mode, instrument, anchor.strftime("%Y-%m-%d"))
+    explanation_text: str = request.app.state.cache.get(explain_key) or ""
+
+    as_of_date = anchor.strftime("%Y-%m-%d")
+    answer = await explainer.ask(
+        symbol=symbol,
+        strategy_id=strategy_id,
+        mode=mode,
+        instrument=instrument,
+        strategy_name=evaluation.get("name", strategy_id),
+        direction=evaluation.get("direction", ""),
+        explanation_text=explanation_text,
+        invalidation=evaluation.get("invalidation"),
+        evidence=evaluation.get("evidence", []),
+        trade_plan=evaluation.get("trade_plan"),
+        question=question,
+        as_of_date=as_of_date,
+    )
+    return {"answer": answer}
+
+
 @router.post("/news")
 async def research_news(request: Request, symbol: Symbol) -> dict[str, Any]:
     settings = request.app.state.settings

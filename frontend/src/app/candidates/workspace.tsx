@@ -1,7 +1,7 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, ListFilter, Search, Sparkles } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronRight, ListFilter, Search, Send, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { type FormEvent, useRef, useState } from "react";
 
@@ -22,6 +22,7 @@ import {
   type CandidateMode,
   type CandidateReport,
   type CandidateScore,
+  askQuestion,
   fetchCandidates,
   fetchExplanation,
 } from "@/lib/scoring";
@@ -507,19 +508,32 @@ function ConvictionChip({
   );
 }
 
+const SUGGESTED_QUESTIONS = [
+  "What does the stop-loss mean here?",
+  "How much could I lose in ₹?",
+  "When would this setup fail?",
+  "Why does this qualify today?",
+];
+
 function ExplainPanel({
   symbol,
   strategyId,
   mode,
   instrument,
+  riskRupees,
 }: {
   symbol: string;
   strategyId: string;
   mode: CandidateMode;
   instrument: CandidateInstrument;
+  riskRupees: number | null;
 }) {
   const [requested, setRequested] = useState(false);
-  const { data, isFetching } = useQuery({
+  const [question, setQuestion] = useState("");
+  const [answers, setAnswers] = useState<{ q: string; a: string }[]>([]);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const { data: explanation, isFetching } = useQuery({
     queryKey: ["explain", symbol, strategyId, mode, instrument],
     queryFn: ({ signal }) => fetchExplanation(symbol, strategyId, mode, instrument, signal),
     enabled: requested,
@@ -527,38 +541,125 @@ function ExplainPanel({
     retry: false,
   });
 
+  const askMutation = useMutation({
+    mutationFn: ({ q }: { q: string }) => askQuestion(symbol, strategyId, mode, instrument, q),
+    onSuccess: (answer, { q }) => {
+      if (answer) setAnswers((prev) => [...prev, { q, a: answer }]);
+      setQuestion("");
+    },
+  });
+
+  function submitQuestion(q: string) {
+    const trimmed = q.trim();
+    if (!trimmed || askMutation.isPending) return;
+    askMutation.mutate({ q: trimmed });
+  }
+
   if (!requested) {
     return (
       <button
         type="button"
         onClick={() => setRequested(true)}
-        className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
+        className="flex w-full items-center gap-2 rounded-xl border border-primary/20 bg-primary/5 px-4 py-3 text-sm font-medium text-primary transition-colors hover:bg-primary/10"
       >
-        <Sparkles aria-hidden className="size-3.5" />
-        Explain this setup
+        <Sparkles aria-hidden className="size-4 shrink-0" />
+        <span>Why this trade? — Ask the mentor</span>
       </button>
     );
   }
 
   if (isFetching) {
     return (
-      <div className="flex items-center gap-1.5 text-xs text-muted-foreground animate-pulse">
-        <Sparkles aria-hidden className="size-3.5" />
+      <div className="flex items-center gap-2 rounded-xl border border-primary/20 bg-primary/5 px-4 py-3 text-sm text-muted-foreground">
+        <Sparkles aria-hidden className="size-4 shrink-0 animate-pulse text-primary" />
         Generating explanation…
       </div>
     );
   }
 
-  if (!data) return null;
+  if (!explanation) return null;
 
   return (
-    <div className="rounded-lg border bg-muted/30 px-4 py-3 text-sm leading-relaxed">
-      <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <Sparkles aria-hidden className="size-3" />
-        AI explanation · Based on today&apos;s setup
-      </p>
-      <p>{data}</p>
-    </div>
+    <section
+      aria-label="Trade mentor"
+      className="overflow-hidden rounded-xl border border-primary/20 bg-primary/5"
+    >
+      {/* Header */}
+      <div className="flex items-center gap-2 border-b border-primary/15 px-4 py-2.5">
+        <Sparkles aria-hidden className="size-4 text-primary" />
+        <span className="text-xs font-semibold text-primary">Trade mentor</span>
+        {riskRupees !== null && (
+          <span className="ml-auto rounded bg-loss/15 px-2 py-0.5 text-xs font-medium text-loss">
+            Max stop risk ₹
+            {(riskRupees / 100).toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+          </span>
+        )}
+      </div>
+
+      {/* Explanation */}
+      <div className="px-4 py-3">
+        <p className="text-sm leading-relaxed">{explanation}</p>
+      </div>
+
+      {/* Q&A thread */}
+      {answers.length > 0 && (
+        <div className="space-y-3 border-t border-primary/15 px-4 py-3">
+          {answers.map(({ q, a }, i) => (
+            <div key={i} className="space-y-1.5">
+              <p className="text-xs font-medium text-muted-foreground">Q: {q}</p>
+              <p className="text-sm leading-relaxed">{a}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Suggested chips + input */}
+      <div className="border-t border-primary/15 px-4 py-3 space-y-2">
+        <div className="flex flex-wrap gap-1.5">
+          {SUGGESTED_QUESTIONS.map((sq) => (
+            <button
+              key={sq}
+              type="button"
+              disabled={askMutation.isPending}
+              onClick={() => submitQuestion(sq)}
+              className="rounded-full border border-primary/25 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground disabled:opacity-40"
+            >
+              {sq}
+            </button>
+          ))}
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitQuestion(question);
+          }}
+          className="flex gap-2"
+        >
+          <input
+            ref={inputRef}
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            maxLength={300}
+            placeholder="Ask anything about this setup…"
+            disabled={askMutation.isPending}
+            className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm placeholder:text-muted-foreground focus-visible:outline-ring disabled:opacity-50"
+          />
+          <Button
+            type="submit"
+            size="sm"
+            variant="outline"
+            disabled={!question.trim() || askMutation.isPending}
+          >
+            {askMutation.isPending ? (
+              <span className="animate-pulse">…</span>
+            ) : (
+              <Send aria-hidden className="size-3.5" />
+            )}
+            <span className="sr-only">Ask</span>
+          </Button>
+        </form>
+      </div>
+    </section>
   );
 }
 
@@ -578,14 +679,13 @@ const SETUP_COLORS: Record<string, string> = {
 function ScoreBreakdown({ score }: { score: CandidateScore | null }) {
   if (!score) return null;
   const pct = score.blocked ? 0 : Math.round((score.total / score.maxTotal) * 100);
-  const totalColor =
-    score.blocked
-      ? "text-loss"
-      : pct >= 60
-        ? "text-gain"
-        : pct >= 35
-          ? "text-warn"
-          : "text-foreground";
+  const totalColor = score.blocked
+    ? "text-loss"
+    : pct >= 60
+      ? "text-gain"
+      : pct >= 35
+        ? "text-warn"
+        : "text-foreground";
 
   return (
     <section aria-label="Candidate score" className="rounded-xl border bg-card">
@@ -720,6 +820,7 @@ function CandidateDetail({
           strategyId={item.id}
           mode={report.mode}
           instrument={instrument}
+          riskRupees={item.tradePlan?.risk ?? null}
         />
       )}
       {item.status === "matched" && <TradePlanPanel plan={item.tradePlan} />}
