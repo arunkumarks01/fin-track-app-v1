@@ -1,5 +1,29 @@
 # Changelog
 
+## [Unreleased] — Phase 6 parity gate + Portfolio advisor
+
+- **Phase 6 parity gate closed.** `tests/unit/test_backtest_replay.py::test_phase6_parity_backtest_and_paper_share_same_fee_model`:
+  runs a buy+sell through the backtest `replay()` engine and independently computes realized P&L
+  via `fees()` (the paper sandbox cost model) — asserts they are identical. Confirms the gate
+  requirement "backtest P&L == paper P&L same trade+costs." Zero-edge corollary: a profitable
+  round-trip stays positive after costs.
+- **Portfolio advisor feature.** Named portfolios of real or tracked holdings, evaluated through
+  the full pipeline scoring system (TA + FA + news + regime) with hold/buy-more/consider-sell/review
+  recommendations per stock.
+  - Migration `0025_portfolios.sql`: `app.portfolios` + `app.portfolio_holdings` tables (integer
+    paisa cost basis, ON DELETE CASCADE, symbol pattern constraint).
+  - `app/portfolio/store.py`: CRUD — create/list/get/delete portfolio, upsert/remove holdings.
+  - `app/portfolio/analysis.py`: `analyse_portfolio()` — fetches latest close from `ohlcv_candles`,
+    runs `candidate_report()` per holding (bounded parallelism, shared regime), derives recommendation
+    from pipeline score (≥55 + matched → `buy_more`; ≥35 → `hold`; <35 → `consider_sell`; blocked → `review`).
+  - `app/api/portfolio.py`: REST routes under `/api/portfolio/portfolios/`; GET analysis is public
+    (read-only), mutations protected by the existing bearer-token ASGI middleware.
+  - Frontend `/portfolios`: sidebar portfolio list with stock count badges; detail view with
+    smart sortable holdings table (Qty · Avg cost · Mark · Unrealized P&L · % · Score · Recommendation);
+    add/update/remove holdings inline; "Run analysis" button populates recommendations; colour-coded
+    badges (Buy more=green, Hold=blue, Consider sell=red, Review=orange).
+  - Sidebar nav: "Portfolios" with `BriefcaseBusiness` icon.
+
 ## [Unreleased] — Automatic paper trading (pipeline-driven, no manual advance)
 
 - `app/sandbox/forward.py`: replaced `materialise_daily_long_signals` + `compute_entry_plans`

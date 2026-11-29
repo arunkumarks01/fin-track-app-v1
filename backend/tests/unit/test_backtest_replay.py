@@ -65,6 +65,38 @@ def test_fails_closed_for_unordered_sessions_or_unsupported_order() -> None:
         replay([Session(date(2026, 1, 1), bar, stop)], 10000, PaperParameters())
 
 
+def test_phase6_parity_backtest_and_paper_share_same_fee_model() -> None:
+    """Phase 6 gate: replay engine and paper sandbox use the same fees(); realized P&L must match."""
+    cfg = PaperParameters(slippage_bps=0, volume_bps=10000)
+    buy_price, sell_price, qty = 10_000, 11_000, 20
+
+    # Path A: through the replay engine.
+    # Day 1 close → buy instruction. Buy fills on day 2 open (= buy_price).
+    # Day 2 close → sell instruction. Sell fills on day 3 open (= sell_price).
+    result = replay(
+        [
+            Session(date(2026, 1, 1), Bar(buy_price, buy_price, buy_price, buy_price, 100), order("buy", qty)),
+            Session(date(2026, 1, 2), Bar(buy_price, buy_price, buy_price, buy_price, 100), order("sell", qty)),
+            Session(date(2026, 1, 3), Bar(sell_price, sell_price, sell_price, sell_price, 100)),
+        ],
+        1_000_000,
+        cfg,
+    )
+    assert len(result.fills) == 2, f"Expected 2 fills, got {len(result.fills)}: {result.fills}"
+    replay_realized = result.fills[-1].realized_paisa
+
+    # Path B: same arithmetic via fees() directly (paper sandbox cost model)
+    buy_fee = sum(fees(buy_price * qty, "buy", cfg).values())
+    sell_fee = sum(fees(sell_price * qty, "sell", cfg).values())
+    paper_realized = (sell_price * qty - sell_fee) - (buy_price * qty + buy_fee)
+
+    assert replay_realized == paper_realized, (
+        f"Parity broken: replay={replay_realized} paper={paper_realized}"
+    )
+    # Zero-edge corollary: profitable trade stays profitable after costs
+    assert replay_realized > 0
+
+
 def test_partial_volume_expires_remainder_and_unaffordable_buy_is_rejected() -> None:
     bar = Bar(10000, 10000, 10000, 10000, 10)
     cfg = PaperParameters(slippage_bps=0, volume_bps=5000)

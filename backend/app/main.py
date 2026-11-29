@@ -26,6 +26,7 @@ from app.api.data import router as data_router
 from app.api.health import router as health_router
 from app.api.kite import router as kite_router
 from app.api.paper import router as paper_router
+from app.api.portfolio import router as portfolio_router
 from app.api.scoring import router as scoring_router
 from app.broker.kite.client import KiteClient
 from app.broker.kite.session import SessionStore
@@ -233,5 +234,6 @@ def create_app(
     app.include_router(analytics_router)
     app.include_router(scoring_router)
     app.include_router(paper_router)
+    app.include_router(portfolio_router)
     app.include_router(backtest_router)
     return app

@@ -3,6 +3,7 @@
 import {
   CandlestickChart,
   BookOpen,
+  BriefcaseBusiness,
   ChartNoAxesCombined,
   ChevronsLeft,
   ChevronsRight,
@@ -40,6 +41,7 @@ const NAV = [
   { href: "/options", label: "Options", icon: Workflow },
   { href: "/candidates", label: "Candidates", icon: ListFilter },
   { href: "/paper", label: "Paper trading", icon: BookOpen },
+  { href: "/portfolios", label: "Portfolios", icon: BriefcaseBusiness },
   { href: "/backtest", label: "Backtest results", icon: ChartNoAxesCombined },
   { href: "/backtest/report", label: "Backtest report", icon: Gauge },
   { href: "/learn", label: "Learn", icon: GraduationCap },
