@@ -1,5 +1,6 @@
 import { HealthPanel } from "./health-panel";
 import { IngestPanel } from "./ingest-panel";
+import { DayBrief } from "./day-brief";
 import { MarketOverview } from "./market-overview";
 import { ParticipantsCard } from "./participants-card";
 
@@ -13,6 +14,7 @@ export default function Home() {
           verified.
         </p>
       </div>
+      <DayBrief />
       <MarketOverview />
       <ParticipantsCard />
       <div className="grid gap-4 lg:grid-cols-2">
