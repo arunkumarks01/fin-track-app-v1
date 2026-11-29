@@ -22,8 +22,14 @@ import {
 } from "@/components/ui/chart";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type ChartSymbol, parseSymbols } from "@/lib/charts";
-import { formatIstDate, formatPrice, paisaToRupees } from "@/lib/format";
-import { type DailyCloses, fetchDailyCloses, summarize } from "@/lib/market";
+import { formatIstDate, formatIstTime, formatPrice, paisaToRupees } from "@/lib/format";
+import {
+  type DailyCloses,
+  type LatestIntraday,
+  fetchDailyCloses,
+  fetchLatest1mClose,
+  summarize,
+} from "@/lib/market";
 import { cn } from "@/lib/utils";
 
 const SPARK_SESSIONS = 30;
@@ -78,18 +84,32 @@ function Sparkline({ data, up, id }: { data: DailyCloses; up: boolean; id: strin
 function IndexCard({
   index,
   data,
+  intraday,
   error,
   selected,
   onSelect,
 }: {
   index: ChartSymbol;
   data: DailyCloses | undefined;
+  intraday: LatestIntraday | null | undefined;
   error: boolean;
   selected: boolean;
   onSelect: () => void;
 }) {
   const s = data ? summarize(data) : null;
   const windowUp = data && data.closes.length > 1 ? data.closes.at(-1)! >= data.closes[0]! : true;
+
+  // Use today's latest 1m close when available; fall back to last daily close.
+  const liveClose = intraday?.fromToday ? intraday.closePaisa : null;
+  const prevDailyClose = s?.last ?? null;
+  const displayClose = liveClose ?? prevDailyClose;
+  const liveChange =
+    liveClose != null && prevDailyClose != null ? liveClose - prevDailyClose : null;
+  const liveChangeBps =
+    liveChange != null && prevDailyClose != null && prevDailyClose > 0
+      ? Math.sign(liveChange) * Math.round((Math.abs(liveChange) * 10_000) / prevDailyClose)
+      : null;
+
   return (
     <button
       type="button"
@@ -113,14 +133,31 @@ function IndexCard({
         <p className="text-sm text-loss">✕ couldn&apos;t load</p>
       ) : !data ? (
         <Skeleton className="h-10 w-full" />
-      ) : s === null ? (
+      ) : displayClose === null ? (
         <p className="text-sm text-muted-foreground">Not enough data</p>
       ) : (
         <>
-          <div className="text-xl font-semibold tabular-nums">{formatPrice(s.last)}</div>
+          <div className="flex items-baseline gap-2">
+            <div className="text-xl font-semibold tabular-nums">{formatPrice(displayClose)}</div>
+            {liveClose != null && (
+              <span className="rounded bg-gain/10 px-1.5 py-0.5 text-[10px] font-medium text-gain">
+                intraday
+              </span>
+            )}
+          </div>
           <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm">
-            <Change change={s.change} bps={s.changeBps} />
-            <span className="text-xs text-muted-foreground">close {formatIstDate(s.lastTime)}</span>
+            {liveChange != null && liveChangeBps != null ? (
+              <Change change={liveChange} bps={liveChangeBps} />
+            ) : s ? (
+              <Change change={s.change} bps={s.changeBps} />
+            ) : null}
+            <span className="text-xs text-muted-foreground">
+              {liveClose != null && intraday
+                ? formatIstTime(new Date(intraday.time * 1000).toISOString())
+                : s
+                  ? `close ${formatIstDate(s.lastTime)}`
+                  : null}
+            </span>
           </div>
         </>
       )}
@@ -235,7 +272,7 @@ function YearChart({ index }: { index: ChartSymbol }) {
   );
 }
 
-/** Indices at a glance (real stored closes only) and a larger view of the chosen one. */
+/** Indices at a glance with intraday last (1m) when available, else daily close. */
 export function MarketOverview() {
   const indices = useQuery({ queryKey: ["indices"], queryFn: fetchIndices, staleTime: 300_000 });
   const list = indices.data ?? [];
@@ -246,8 +283,17 @@ export function MarketOverview() {
       staleTime: 300_000,
     })),
   });
+  const intradayQueries = useQueries({
+    queries: list.map((ix) => ({
+      queryKey: ["intraday-1m-latest", ix.symbol],
+      queryFn: () => fetchLatest1mClose(ix.symbol),
+      staleTime: 60_000,
+      refetchInterval: 60_000,
+    })),
+  });
   const [chosen, setChosen] = useState<string | null>(null);
   const selected = list.find((x) => x.symbol === chosen) ?? list[0];
+  const anyIntraday = intradayQueries.some((q) => q.data?.fromToday);
   if (indices.error) {
     return (
       <p role="alert" className="text-loss">
@@ -260,7 +306,7 @@ export function MarketOverview() {
       <div className="flex items-baseline gap-3">
         <h2 className="text-lg font-semibold">Indices</h2>
         <Badge variant="outline" className="text-muted-foreground">
-          last stored daily close · not live
+          {anyIntraday ? "intraday last 1m · not live tick" : "last stored daily close · not live"}
         </Badge>
       </div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
@@ -271,6 +317,7 @@ export function MarketOverview() {
                 key={ix.symbol}
                 index={ix}
                 data={sparks[i]?.data}
+                intraday={intradayQueries[i]?.data}
                 error={!!sparks[i]?.error}
                 selected={ix.symbol === selected?.symbol}
                 onSelect={() => setChosen(ix.symbol)}
