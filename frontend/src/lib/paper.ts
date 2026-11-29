@@ -172,4 +172,51 @@ export function paperControls(change: { paused?: boolean; killed?: boolean }, to
   return request("/controls", "PUT", change, token);
 }
 
+// ─── journal ──────────────────────────────────────────────────────────────────
+
+export type JournalEntry = {
+  id: number;
+  symbol: string;
+  open_day: string;
+  thesis: string;
+  review: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+function journalEntry(value: unknown): JournalEntry {
+  const row = record(value);
+  return {
+    id: integer(row.id),
+    symbol: text(row.symbol),
+    open_day: text(row.open_day),
+    thesis: text(row.thesis),
+    review: row.review == null ? null : text(row.review),
+    created_at: text(row.created_at),
+    updated_at: text(row.updated_at),
+  };
+}
+
+export async function fetchJournal(accountId: number): Promise<JournalEntry[]> {
+  const body = await request(`/accounts/${accountId}/journal`);
+  return rows(body.entries).map(journalEntry);
+}
+
+export async function upsertJournalEntry(
+  accountId: number,
+  symbol: string,
+  openDay: string,
+  thesis: string | null,
+  review: string | null,
+  token: string,
+): Promise<JournalEntry> {
+  const body = await request(
+    `/accounts/${accountId}/journal`,
+    "PUT",
+    { symbol, open_day: openDay, thesis, review },
+    token,
+  );
+  return journalEntry(body);
+}
+
 export type PaperOverview = Awaited<ReturnType<typeof paperOverview>>;

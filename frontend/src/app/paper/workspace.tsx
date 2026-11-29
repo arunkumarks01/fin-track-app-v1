@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -26,11 +26,14 @@ import { formatInt, formatPct, formatRupees } from "@/lib/format";
 import {
   cancelPaper,
   createPaper,
+  fetchJournal,
   paperAccounts,
   paperControls,
   paperOverview,
   paperPrice,
   queuePaper,
+  upsertJournalEntry,
+  type JournalEntry,
   type PaperKind,
   type PaperMode,
   type PaperOverview,
@@ -127,7 +130,7 @@ function Stat({
 // Tab bar
 // ---------------------------------------------------------------------------
 
-type TabId = "positions" | "orders" | "fills";
+type TabId = "positions" | "orders" | "fills" | "journal";
 
 function TabBar({
   active,
@@ -140,7 +143,7 @@ function TabBar({
 }) {
   return (
     <div className="flex gap-1 border-b pb-0">
-      {(["positions", "orders", "fills"] as TabId[]).map((id) => (
+      {(["positions", "orders", "fills", "journal"] as TabId[]).map((id) => (
         <button
           key={id}
           type="button"
@@ -470,6 +473,346 @@ function FillsTable({ account }: { account: PaperOverview }) {
 }
 
 // ---------------------------------------------------------------------------
+// Journal tab
+// ---------------------------------------------------------------------------
+
+type JournalCardProps = {
+  entry: JournalEntry | null;
+  symbol: string;
+  openDay: string;
+  pnlPaisa: number | null;
+  status: "open" | "closed";
+  accountId: number;
+  token: string;
+  onSaved: () => void;
+};
+
+function JournalCard({
+  entry,
+  symbol,
+  openDay,
+  pnlPaisa,
+  status,
+  accountId,
+  token,
+  onSaved,
+}: JournalCardProps) {
+  const [mode, setMode] = useState<"view" | "edit-thesis" | "edit-review">("view");
+  const [draft, setDraft] = useState("");
+  const ticker = symbol.includes(":") ? symbol.split(":")[1]! : symbol;
+
+  const save = useMutation({
+    mutationFn: ({
+      thesis,
+      review,
+    }: {
+      thesis: string | null;
+      review: string | null;
+    }) => upsertJournalEntry(accountId, symbol, openDay, thesis, review, token),
+    onSuccess: () => {
+      setMode("view");
+      onSaved();
+    },
+  });
+
+  function startEdit(field: "thesis" | "review") {
+    setDraft(field === "thesis" ? (entry?.thesis ?? "") : (entry?.review ?? ""));
+    setMode(field === "thesis" ? "edit-thesis" : "edit-review");
+  }
+
+  function submit(field: "thesis" | "review") {
+    const val = draft.trim();
+    if (!val) return;
+    save.mutate({
+      thesis: field === "thesis" ? val : null,
+      review: field === "review" ? val : null,
+    });
+  }
+
+  const pnlColor =
+    pnlPaisa === null
+      ? ""
+      : pnlPaisa > 0
+        ? "text-gain"
+        : pnlPaisa < 0
+          ? "text-loss"
+          : "text-muted-foreground";
+  const pnlArrow =
+    pnlPaisa === null ? "" : pnlPaisa > 0 ? "▲" : pnlPaisa < 0 ? "▼" : "–";
+
+  return (
+    <div className="rounded-xl border bg-card overflow-hidden">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="font-semibold">{ticker}</span>
+          <span className="text-xs text-muted-foreground">{openDay}</span>
+          <span
+            className={cn(
+              "rounded px-1.5 py-0.5 text-[10px] font-medium",
+              status === "open"
+                ? "bg-primary/10 text-primary"
+                : "bg-muted text-muted-foreground",
+            )}
+          >
+            {status}
+          </span>
+        </div>
+        {pnlPaisa !== null && (
+          <span className={cn("text-sm font-semibold tabular-nums", pnlColor)}>
+            {pnlArrow} {formatRupees(Math.abs(pnlPaisa))}
+          </span>
+        )}
+      </div>
+
+      <div className="divide-y">
+        {/* Thesis section */}
+        <div className="px-4 py-3">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <p className="text-xs font-semibold uppercase tracking-widest text-primary">
+              Thesis
+            </p>
+            {mode !== "edit-thesis" && (
+              <button
+                type="button"
+                onClick={() => startEdit("thesis")}
+                className="text-xs text-muted-foreground hover:text-foreground"
+                disabled={!token}
+              >
+                {entry?.thesis ? "Edit" : "+ Add thesis"}
+              </button>
+            )}
+          </div>
+          {mode === "edit-thesis" ? (
+            <div className="space-y-2">
+              <textarea
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm resize-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                rows={3}
+                maxLength={1000}
+                placeholder="Why are you entering this trade? What's the setup?"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                autoFocus
+              />
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  disabled={!draft.trim() || save.isPending}
+                  onClick={() => submit("thesis")}
+                >
+                  Save
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setMode("view")}
+                >
+                  Cancel
+                </Button>
+              </div>
+              {save.isError && (
+                <p className="text-xs text-loss">{save.error.message}</p>
+              )}
+            </div>
+          ) : entry?.thesis ? (
+            <p className="text-sm leading-relaxed">{entry.thesis}</p>
+          ) : (
+            <p className="text-sm text-muted-foreground italic">
+              No thesis logged yet.
+            </p>
+          )}
+        </div>
+
+        {/* Review section — only shown for closed trades */}
+        {status === "closed" && (
+          <div className="px-4 py-3">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+                Post-trade review
+              </p>
+              {mode !== "edit-review" && (
+                <button
+                  type="button"
+                  onClick={() => startEdit("review")}
+                  className="text-xs text-muted-foreground hover:text-foreground"
+                  disabled={!token}
+                >
+                  {entry?.review ? "Edit" : "+ Add review"}
+                </button>
+              )}
+            </div>
+            {mode === "edit-review" ? (
+              <div className="space-y-2">
+                <textarea
+                  className="w-full rounded-md border bg-background px-3 py-2 text-sm resize-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  rows={3}
+                  maxLength={1000}
+                  placeholder="What actually happened? Did it play out as expected? What would you do differently?"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  autoFocus
+                />
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    disabled={!draft.trim() || save.isPending}
+                    onClick={() => submit("review")}
+                  >
+                    Save
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setMode("view")}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+                {save.isError && (
+                  <p className="text-xs text-loss">{save.error.message}</p>
+                )}
+              </div>
+            ) : entry?.review ? (
+              <p className="text-sm leading-relaxed">{entry.review}</p>
+            ) : (
+              <p className="text-sm text-muted-foreground italic">
+                No post-trade review yet.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function JournalTab({
+  account,
+  accountId,
+  token,
+}: {
+  account: PaperOverview;
+  accountId: number;
+  token: string;
+}) {
+  const client = useQueryClient();
+
+  const journalQuery = useQuery({
+    queryKey: ["paper-journal", accountId],
+    queryFn: () => fetchJournal(accountId),
+    retry: false,
+  });
+
+  function refetch() {
+    void client.invalidateQueries({ queryKey: ["paper-journal", accountId] });
+  }
+
+  if (journalQuery.isPending) return <p role="status" className="py-6 text-sm text-muted-foreground">Loading journal…</p>;
+  if (journalQuery.error) return <p role="alert" className="text-sm text-loss">{journalQuery.error.message}</p>;
+
+  const entries = journalQuery.data;
+  const entryMap = new Map(
+    entries.map((e) => [`${e.symbol}::${e.open_day}`, e]),
+  );
+
+  // Build trade list: open positions + fills-based closed trades
+  type TradeRow = {
+    symbol: string;
+    openDay: string;
+    pnl: number | null;
+    status: "open" | "closed";
+  };
+
+  const openSymbols = new Set(account.positions.map((p) => p.symbol));
+
+  // Derive open day from first buy fill per symbol
+  const firstBuyDay = new Map<string, string>();
+  for (const f of [...account.fills].sort((a, b) => a.day.localeCompare(b.day))) {
+    if (f.side === "buy" && !firstBuyDay.has(f.symbol)) {
+      firstBuyDay.set(f.symbol, f.day);
+    }
+  }
+
+  // Closed trades: fills with realized P&L (sell side only), unique by symbol+openDay
+  const closedMap = new Map<string, TradeRow>();
+  for (const f of account.fills) {
+    if (f.side === "sell" && f.realized !== null) {
+      const openDay = firstBuyDay.get(f.symbol) ?? f.day;
+      const key = `${f.symbol}::${openDay}`;
+      const existing = closedMap.get(key);
+      closedMap.set(key, {
+        symbol: f.symbol,
+        openDay,
+        pnl: (existing?.pnl ?? 0) + f.realized,
+        status: "closed",
+      });
+    }
+  }
+
+  // Open trades (from current positions)
+  const openRows: TradeRow[] = account.positions.map((p) => ({
+    symbol: p.symbol,
+    openDay: firstBuyDay.get(p.symbol) ?? p.day,
+    pnl: null,
+    status: "open",
+  }));
+
+  // Closed trades — exclude symbols still open
+  const closedRows: TradeRow[] = [...closedMap.values()].filter(
+    (r) => !openSymbols.has(r.symbol),
+  );
+
+  const allTrades = [...openRows, ...closedRows].sort((a, b) =>
+    b.openDay.localeCompare(a.openDay),
+  );
+
+  if (!allTrades.length) {
+    return (
+      <div className="py-10 text-center space-y-1">
+        <p className="text-sm font-medium">No trades to journal yet.</p>
+        <p className="text-xs text-muted-foreground">
+          Journal entries appear here once you have open positions or closed trades.
+        </p>
+      </div>
+    );
+  }
+
+  const needsThesis = allTrades.filter(
+    (t) => !entryMap.get(`${t.symbol}::${t.openDay}`)?.thesis,
+  ).length;
+
+  return (
+    <div className="space-y-3">
+      {!token && (
+        <p className="text-xs text-muted-foreground">
+          Enter your admin token above to log thesis and reviews.
+        </p>
+      )}
+      {needsThesis > 0 && (
+        <p className="text-xs text-warn">
+          {needsThesis} trade{needsThesis > 1 ? "s" : ""} without a thesis — log your reasoning before you forget.
+        </p>
+      )}
+      <div className="space-y-3">
+        {allTrades.map((t) => (
+          <JournalCard
+            key={`${t.symbol}::${t.openDay}`}
+            entry={entryMap.get(`${t.symbol}::${t.openDay}`) ?? null}
+            symbol={t.symbol}
+            openDay={t.openDay}
+            pnlPaisa={t.pnl}
+            status={t.status}
+            accountId={accountId}
+            token={token}
+            onSaved={refetch}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Main workspace
 // ---------------------------------------------------------------------------
 
@@ -724,6 +1067,7 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
                 positions: account.positions.length,
                 orders: account.orders.length,
                 fills: account.fills.length,
+                journal: account.positions.length + account.fills.filter((f) => f.side === "sell" && f.realized !== null).length,
               }}
             />
             <div className="mt-4">
@@ -738,6 +1082,13 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
                 />
               )}
               {activeTab === "fills" && <FillsTable account={account} />}
+              {activeTab === "journal" && (
+                <JournalTab
+                  account={account}
+                  accountId={account.account.id}
+                  token={token.trim()}
+                />
+              )}
             </div>
           </div>
         </>
