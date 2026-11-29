@@ -97,16 +97,21 @@ export async function paperOverview(id: number) {
       mark: integer(p.mark_paisa),
       day: text(p.mark_day),
     })),
-    orders: rows(body.orders).map((o) => ({
-      id: integer(o.id),
-      symbol: text(o.symbol),
-      side: text(o.side),
-      kind: text(o.kind),
-      status: text(o.status),
-      quantity: integer(o.quantity),
-      filled: integer(o.filled),
-      detail: optional(o.detail),
-    })),
+    orders: rows(body.orders).map((o) => {
+      const instr = o.instruction && typeof o.instruction === "object" ? record(o.instruction) : null;
+      return {
+        id: integer(o.id),
+        symbol: text(o.symbol),
+        side: text(o.side),
+        kind: text(o.kind),
+        status: text(o.status),
+        quantity: integer(o.quantity),
+        filled: integer(o.filled),
+        detail: optional(o.detail),
+        stop: instr?.risk_stop_paisa != null ? integer(instr.risk_stop_paisa) : null,
+        target: instr?.risk_target_paisa != null ? integer(instr.risk_target_paisa) : null,
+      };
+    }),
     fills: rows(body.fills).map((f) => ({
       id: integer(f.id),
       symbol: text(f.symbol),

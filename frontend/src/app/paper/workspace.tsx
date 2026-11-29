@@ -1,8 +1,9 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -12,6 +13,14 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { fetchSymbols } from "@/lib/charts";
 import { formatInt, formatPct, formatRupees } from "@/lib/format";
 import {
@@ -27,6 +36,7 @@ import {
   type PaperOverview,
   type PaperSide,
 } from "@/lib/paper";
+import { cn } from "@/lib/utils";
 
 const field = "h-9 w-full rounded-md border bg-background px-2.5 text-sm";
 const label = "grid gap-1 text-xs font-medium";
@@ -38,6 +48,431 @@ const KINDS: Record<PaperKind, string> = {
   gtt: "GTT",
 };
 
+// ---------------------------------------------------------------------------
+// Sort helpers
+// ---------------------------------------------------------------------------
+
+type SortDir = "asc" | "desc";
+type SortState = { key: string; dir: SortDir };
+
+function useSort(defaultKey: string, defaultDir: SortDir = "desc"): [SortState, (k: string) => void] {
+  const [sort, setSort] = useState<SortState>({ key: defaultKey, dir: defaultDir });
+  function toggle(key: string) {
+    setSort((prev) =>
+      prev.key === key ? { key, dir: prev.dir === "asc" ? "desc" : "asc" } : { key, dir: "desc" },
+    );
+  }
+  return [sort, toggle];
+}
+
+function sorted<T>(rows: T[], sort: SortState, getValue: (row: T, key: string) => number | string | null | undefined): T[] {
+  return [...rows].sort((a, b) => {
+    const av = getValue(a, sort.key) ?? "";
+    const bv = getValue(b, sort.key) ?? "";
+    const cmp = av < bv ? -1 : av > bv ? 1 : 0;
+    return sort.dir === "asc" ? cmp : -cmp;
+  });
+}
+
+function SortHead({
+  label: lbl,
+  sortKey,
+  sort,
+  onSort,
+  className,
+}: {
+  label: string;
+  sortKey: string;
+  sort: SortState;
+  onSort: (k: string) => void;
+  className?: string;
+}) {
+  const active = sort.key === sortKey;
+  return (
+    <TableHead className={cn("cursor-pointer select-none", className)} onClick={() => onSort(sortKey)}>
+      <span className="inline-flex items-center gap-1">
+        {lbl}
+        <span className={cn("text-[10px]", active ? "text-foreground" : "text-muted-foreground/40")}>
+          {active ? (sort.dir === "asc" ? "▲" : "▼") : "↕"}
+        </span>
+      </span>
+    </TableHead>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Stat tile
+// ---------------------------------------------------------------------------
+
+function Stat({
+  label: lbl,
+  value,
+  tone,
+}: {
+  label: string;
+  value: string;
+  tone?: "gain" | "loss";
+}) {
+  return (
+    <div className="rounded-lg bg-muted/50 p-3">
+      <dt className="text-xs text-muted-foreground">{lbl}</dt>
+      <dd className={cn("mt-1 text-sm font-semibold tabular-nums", tone === "gain" && "text-gain", tone === "loss" && "text-loss")}>
+        {value}
+      </dd>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Tab bar
+// ---------------------------------------------------------------------------
+
+type TabId = "positions" | "orders" | "fills";
+
+function TabBar({
+  active,
+  onSelect,
+  counts,
+}: {
+  active: TabId;
+  onSelect: (t: TabId) => void;
+  counts: Record<TabId, number>;
+}) {
+  return (
+    <div className="flex gap-1 border-b pb-0">
+      {(["positions", "orders", "fills"] as TabId[]).map((id) => (
+        <button
+          key={id}
+          type="button"
+          onClick={() => onSelect(id)}
+          className={cn(
+            "relative -mb-px flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors",
+            active === id
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {id.charAt(0).toUpperCase() + id.slice(1)}
+          {counts[id] > 0 && (
+            <span className={cn("rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums", active === id ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground")}>
+              {counts[id]}
+            </span>
+          )}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Status badge
+// ---------------------------------------------------------------------------
+
+const STATUS_VARIANT: Record<string, string> = {
+  filled: "bg-gain/10 text-gain",
+  pending: "bg-warn/10 text-warn",
+  partially_filled: "bg-primary/10 text-primary",
+  cancelled: "bg-muted text-muted-foreground",
+  rejected: "bg-loss/10 text-loss",
+};
+
+function StatusBadge({ status }: { status: string }) {
+  return (
+    <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-medium capitalize", STATUS_VARIANT[status] ?? "bg-muted text-muted-foreground")}>
+      {status.replaceAll("_", " ")}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// PnL cell
+// ---------------------------------------------------------------------------
+
+function PnlCell({ paisa, pct }: { paisa: number; pct?: number }) {
+  const tone = paisa > 0 ? "text-gain" : paisa < 0 ? "text-loss" : "text-muted-foreground";
+  const arrow = paisa > 0 ? "▲" : paisa < 0 ? "▼" : "–";
+  return (
+    <div className={cn("tabular-nums text-right", tone)}>
+      <span>{arrow} {formatRupees(Math.abs(paisa))}</span>
+      {pct !== undefined && (
+        <span className="ml-1.5 text-xs opacity-70">({(Math.abs(pct) * 100).toFixed(1)}%)</span>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Positions table
+// ---------------------------------------------------------------------------
+
+function PositionsTable({ account }: { account: PaperOverview }) {
+  const [sort, toggleSort] = useSort("pnl");
+
+  // Derive entry date and stop/target from fills + orders
+  const entryDays = new Map<string, string>();
+  for (const f of [...account.fills].reverse()) {
+    if (f.side === "buy") entryDays.set(f.symbol, f.day);
+  }
+  const posLevels = new Map<string, { stop: number | null; target: number | null }>();
+  for (const o of account.orders) {
+    if (o.side === "buy" && !posLevels.has(o.symbol)) {
+      posLevels.set(o.symbol, { stop: o.stop, target: o.target });
+    }
+  }
+
+  type PositionRow = {
+    symbol: string;
+    ticker: string;
+    entryDay: string;
+    qty: number;
+    avgEntry: number;
+    stop: number | null;
+    target: number | null;
+    current: number;
+    pnl: number;
+    pnlPct: number;
+  };
+
+  const rows: PositionRow[] = account.positions.map((p) => {
+    const avgEntry = p.quantity > 0 ? Math.round(p.cost / p.quantity) : 0;
+    const currentValue = p.mark * p.quantity;
+    const pnl = currentValue - p.cost;
+    const pnlPct = p.cost > 0 ? pnl / p.cost : 0;
+    const levels = posLevels.get(p.symbol);
+    return {
+      symbol: p.symbol,
+      ticker: p.symbol.includes(":") ? p.symbol.split(":")[1]! : p.symbol,
+      entryDay: entryDays.get(p.symbol) ?? p.day,
+      qty: p.quantity,
+      avgEntry,
+      stop: levels?.stop ?? null,
+      target: levels?.target ?? null,
+      current: p.mark,
+      pnl,
+      pnlPct,
+    };
+  });
+
+  const displayRows = sorted(rows, sort, (r, k) => {
+    if (k === "ticker") return r.ticker;
+    if (k === "entryDay") return r.entryDay;
+    if (k === "qty") return r.qty;
+    if (k === "avgEntry") return r.avgEntry;
+    if (k === "stop") return r.stop ?? -Infinity;
+    if (k === "target") return r.target ?? -Infinity;
+    if (k === "current") return r.current;
+    if (k === "pnl") return r.pnl;
+    if (k === "pnlPct") return r.pnlPct;
+    return "";
+  });
+
+  if (!rows.length) return <p className="py-6 text-sm text-muted-foreground">No open positions.</p>;
+
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <SortHead label="Symbol" sortKey="ticker" sort={sort} onSort={toggleSort} />
+          <SortHead label="Entry" sortKey="entryDay" sort={sort} onSort={toggleSort} />
+          <SortHead label="Qty" sortKey="qty" sort={sort} onSort={toggleSort} className="text-right" />
+          <SortHead label="Avg entry" sortKey="avgEntry" sort={sort} onSort={toggleSort} className="text-right" />
+          <SortHead label="Stop" sortKey="stop" sort={sort} onSort={toggleSort} className="text-right" />
+          <SortHead label="Target" sortKey="target" sort={sort} onSort={toggleSort} className="text-right" />
+          <SortHead label="Current" sortKey="current" sort={sort} onSort={toggleSort} className="text-right" />
+          <SortHead label="P&L" sortKey="pnl" sort={sort} onSort={toggleSort} className="text-right" />
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {displayRows.map((r) => (
+          <TableRow key={r.symbol}>
+            <TableCell>
+              <span className="font-medium">{r.ticker}</span>
+              <span className="block text-xs text-muted-foreground">{r.symbol.split(":")[0]}</span>
+            </TableCell>
+            <TableCell className="text-xs text-muted-foreground">{r.entryDay}</TableCell>
+            <TableCell className="text-right tabular-nums">{formatInt(r.qty)}</TableCell>
+            <TableCell className="text-right tabular-nums">{formatRupees(r.avgEntry)}</TableCell>
+            <TableCell className="text-right tabular-nums text-loss">
+              {r.stop != null ? formatRupees(r.stop) : <span className="text-muted-foreground">—</span>}
+            </TableCell>
+            <TableCell className="text-right tabular-nums text-gain">
+              {r.target != null ? formatRupees(r.target) : <span className="text-muted-foreground">—</span>}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{formatRupees(r.current)}</TableCell>
+            <TableCell className="text-right">
+              <PnlCell paisa={r.pnl} pct={r.pnlPct} />
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Orders table
+// ---------------------------------------------------------------------------
+
+function OrdersTable({
+  account,
+  locked,
+  onCancel,
+}: {
+  account: PaperOverview;
+  locked: boolean;
+  onCancel: (id: number) => void;
+}) {
+  const [sort, toggleSort] = useSort("id");
+
+  const displayRows = sorted(account.orders, sort, (o, k) => {
+    if (k === "symbol") return o.symbol;
+    if (k === "side") return o.side;
+    if (k === "status") return o.status;
+    if (k === "qty") return o.quantity;
+    if (k === "id") return o.id;
+    return "";
+  });
+
+  if (!account.orders.length) return <p className="py-6 text-sm text-muted-foreground">No orders.</p>;
+
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <SortHead label="Symbol" sortKey="symbol" sort={sort} onSort={toggleSort} />
+          <SortHead label="Side" sortKey="side" sort={sort} onSort={toggleSort} />
+          <TableHead>Type</TableHead>
+          <SortHead label="Qty" sortKey="qty" sort={sort} onSort={toggleSort} className="text-right" />
+          <TableHead className="text-right">Filled</TableHead>
+          <TableHead>Stop · Target</TableHead>
+          <SortHead label="Status" sortKey="status" sort={sort} onSort={toggleSort} />
+          <TableHead />
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {displayRows.map((o) => (
+          <TableRow key={o.id}>
+            <TableCell>
+              <span className="font-medium">{o.symbol.includes(":") ? o.symbol.split(":")[1] : o.symbol}</span>
+            </TableCell>
+            <TableCell className="capitalize">{o.side}</TableCell>
+            <TableCell className="text-xs text-muted-foreground">
+              {KINDS[o.kind as PaperKind] ?? o.kind}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{formatInt(o.quantity)}</TableCell>
+            <TableCell className="text-right tabular-nums text-muted-foreground">
+              {formatInt(o.filled)}
+            </TableCell>
+            <TableCell className="text-xs">
+              {o.stop != null || o.target != null ? (
+                <span className="tabular-nums">
+                  <span className="text-loss">{o.stop != null ? formatRupees(o.stop) : "—"}</span>
+                  <span className="text-muted-foreground"> · </span>
+                  <span className="text-gain">{o.target != null ? formatRupees(o.target) : "—"}</span>
+                </span>
+              ) : (
+                <span className="text-muted-foreground">—</span>
+              )}
+              {o.detail && (
+                <span className="block max-w-48 truncate text-muted-foreground" title={o.detail}>
+                  {o.detail}
+                </span>
+              )}
+            </TableCell>
+            <TableCell>
+              <StatusBadge status={o.status} />
+            </TableCell>
+            <TableCell>
+              {(o.status === "pending" || o.status === "partially_filled") && (
+                <Button size="sm" variant="ghost" disabled={locked} onClick={() => onCancel(o.id)}>
+                  Cancel
+                </Button>
+              )}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Fills table
+// ---------------------------------------------------------------------------
+
+function FillsTable({ account }: { account: PaperOverview }) {
+  const [sort, toggleSort] = useSort("id");
+
+  const displayRows = sorted(account.fills, sort, (f, k) => {
+    if (k === "day") return f.day;
+    if (k === "symbol") return f.symbol;
+    if (k === "side") return f.side;
+    if (k === "qty") return f.quantity;
+    if (k === "price") return f.price;
+    if (k === "realized") return f.realized ?? -Infinity;
+    if (k === "id") return f.id;
+    return "";
+  });
+
+  if (!account.fills.length) return <p className="py-6 text-sm text-muted-foreground">No simulated fills yet.</p>;
+
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <SortHead label="Session" sortKey="day" sort={sort} onSort={toggleSort} />
+          <SortHead label="Symbol" sortKey="symbol" sort={sort} onSort={toggleSort} />
+          <SortHead label="Side" sortKey="side" sort={sort} onSort={toggleSort} />
+          <SortHead label="Qty" sortKey="qty" sort={sort} onSort={toggleSort} className="text-right" />
+          <SortHead label="Price" sortKey="price" sort={sort} onSort={toggleSort} className="text-right" />
+          <TableHead className="text-right">Fees</TableHead>
+          <SortHead label="Realized P&L" sortKey="realized" sort={sort} onSort={toggleSort} className="text-right" />
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {displayRows.map((f) => (
+          <TableRow key={f.id}>
+            <TableCell className="text-xs text-muted-foreground">{f.day}</TableCell>
+            <TableCell>
+              <span className="font-medium">{f.symbol.includes(":") ? f.symbol.split(":")[1] : f.symbol}</span>
+            </TableCell>
+            <TableCell>
+              <span className={cn("text-xs font-medium capitalize", f.side === "buy" ? "text-gain" : "text-loss")}>
+                {f.side}
+              </span>
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{formatInt(f.quantity)}</TableCell>
+            <TableCell className="text-right tabular-nums">{formatRupees(f.price)}</TableCell>
+            <TableCell className="text-right tabular-nums">
+              <details>
+                <summary className="cursor-pointer text-xs">{formatRupees(f.fees)}</summary>
+                <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                  {f.charges.map(({ name, amount }) => (
+                    <li key={name} className="whitespace-nowrap capitalize">
+                      {name.replaceAll("_", " ")} · {formatRupees(amount)}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </TableCell>
+            <TableCell className="text-right">
+              {f.realized === null ? (
+                <span className="text-muted-foreground">—</span>
+              ) : (
+                <PnlCell paisa={f.realized} />
+              )}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Main workspace
+// ---------------------------------------------------------------------------
+
 export function PaperWorkspace({ symbol }: { symbol?: string }) {
   const client = useQueryClient();
   const listing = useQuery({ queryKey: ["paper-accounts"], queryFn: paperAccounts, retry: false });
@@ -45,18 +480,20 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
   const [token, setToken] = useState("");
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<{ error: boolean; text: string } | null>(null);
+  const [activeTab, setActiveTab] = useState<TabId>("positions");
   const accountId = selected ?? listing.data?.accounts[0]?.id ?? null;
   const accountQuery = useQuery({
     queryKey: ["paper-overview", accountId],
     enabled: accountId !== null,
     queryFn: () => paperOverview(accountId!),
     retry: false,
+    refetchInterval: 60_000,
   });
   const account = accountQuery.data;
   const [showNew, setShowNew] = useState(false);
   const [name, setName] = useState("Paper practice");
   const [start, setStart] = useState("");
-  const [mode, setMode] = useState<PaperMode | null>(null);
+  const [acctMode, setAcctMode] = useState<PaperMode | null>(null);
   const showCreate = showNew || listing.data?.accounts.length === 0;
   const blocked = listing.data?.paused || listing.data?.killed;
   const locked = pending || !token.trim();
@@ -92,7 +529,7 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
       const created = await createPaper(
         name,
         day,
-        mode ?? listing.data?.defaultMode ?? "learning",
+        acctMode ?? listing.data?.defaultMode ?? "learning",
         token.trim(),
       );
       select(created.id);
@@ -107,61 +544,60 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
         {listing.error.message}
       </p>
     );
+
   const books = listing.data.accounts;
+
   return (
     <div className="space-y-4">
+      {/* Top bar: account selector + token */}
       <div className={`${PANEL} flex flex-wrap items-end gap-3`}>
         {books.length > 0 && (
           <label className={label}>
-            Replay account
+            Account
             <select
               className={field}
               value={accountId ?? ""}
-              onChange={(e) => {
-                select(Number(e.target.value));
-                setNotice(null);
-              }}
+              onChange={(e) => { select(Number(e.target.value)); setNotice(null); }}
               disabled={pending}
             >
               {books.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
+                <option key={a.id} value={a.id}>{a.name}</option>
               ))}
             </select>
           </label>
         )}
         {books.length > 0 && (
-          <Button variant="outline" onClick={() => setShowNew(!showNew)} disabled={pending}>
-            {showNew ? "Close new account" : "New account"}
+          <Button variant="outline" size="sm" onClick={() => setShowNew(!showNew)} disabled={pending}>
+            {showNew ? "Cancel" : "+ New account"}
           </Button>
         )}
         <label className={`${label} min-w-44 md:ml-auto`}>
-          Admin API token
+          Admin token
           <input
             className={field}
             type="password"
             autoComplete="off"
+            placeholder="Required to act"
             value={token}
             onChange={(e) => setToken(e.target.value)}
           />
         </label>
         {token && (
-          <Button variant="ghost" onClick={() => setToken("")} disabled={pending}>
-            Clear token
+          <Button variant="ghost" size="sm" onClick={() => setToken("")} disabled={pending}>
+            Clear
           </Button>
         )}
       </div>
 
+      {/* Notices */}
       {notice && (
-        <p
-          className={`text-sm ${notice.error ? "text-loss" : "text-muted-foreground"}`}
-          role={notice.error ? "alert" : "status"}
-        >
+        <p className={`text-sm ${notice.error ? "text-loss" : "text-muted-foreground"}`}
+           role={notice.error ? "alert" : "status"}>
           {notice.text}
         </p>
       )}
 
+      {/* Create account form */}
       {showCreate && (
         <form onSubmit={create} className={`${PANEL} space-y-3`}>
           <h2 className="font-semibold">Start a replay</h2>
@@ -173,19 +609,11 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
           <div className="flex flex-wrap items-end gap-3">
             <label className={label}>
               Name
-              <input
-                className={field}
-                maxLength={60}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-              />
+              <input className={field} maxLength={60} value={name} onChange={(e) => setName(e.target.value)} required />
             </label>
             <label className={label}>
               Start date
-              <input
-                className={field}
-                type="date"
+              <input className={field} type="date"
                 value={start || listing.data.newest || ""}
                 min={listing.data.oldest ?? undefined}
                 max={listing.data.newest ?? undefined}
@@ -195,11 +623,7 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
             </label>
             <label className={label}>
               Mode
-              <select
-                className={field}
-                value={mode ?? listing.data.defaultMode}
-                onChange={(e) => setMode(e.target.value as PaperMode)}
-              >
+              <select className={field} value={acctMode ?? listing.data.defaultMode} onChange={(e) => setAcctMode(e.target.value as PaperMode)}>
                 <option value="learning">Learning</option>
                 <option value="realistic">Realistic</option>
               </select>
@@ -212,227 +636,155 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
       )}
 
       {accountQuery.error && (
-        <p role="alert" className="text-sm text-loss">
-          {accountQuery.error.message}
-        </p>
+        <p role="alert" className="text-sm text-loss">{accountQuery.error.message}</p>
       )}
       {accountQuery.isFetching && !account && accountId !== null && (
-        <p role="status">Loading replay account…</p>
+        <p role="status">Loading paper account…</p>
       )}
+
       {account && (
         <>
+          {/* Portfolio header */}
           <section className={`${PANEL} space-y-4`} aria-label="Paper portfolio">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="font-semibold">{account.account.name}</h2>
-                <p className="mt-0.5 text-sm text-muted-foreground">
-                  {account.account.mode === "learning" ? "Learning" : "Realistic"} ·{" "}
+                <div className="flex items-center gap-2">
+                  <h2 className="font-semibold">{account.account.name}</h2>
+                  <Badge variant="outline" className="text-xs">
+                    {account.account.mode === "learning" ? "Learning" : "Realistic"}
+                  </Badge>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+                    Auto-managed
+                  </span>
+                </div>
+                <p className="mt-1 text-sm text-muted-foreground">
                   {account.account.cursor
                     ? `After close of ${account.account.cursor}`
                     : `Before session ${account.account.start}`}
-                  {blocked && " · Paper trading paused"}
+                  {blocked && <span className="ml-2 text-warn">· Paper trading paused</span>}
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <Sheet>
-                  <SheetTrigger asChild>
-                    <Button variant="outline" disabled={locked || !!blocked}>
-                      Queue order
-                    </Button>
-                  </SheetTrigger>
-                  <SheetContent className="w-full overflow-y-auto sm:max-w-md">
-                    <SheetHeader>
-                      <SheetTitle>Queue a paper order</SheetTitle>
-                    </SheetHeader>
-                    <div className="mt-4">
-                      <OrderForm
-                        key={account.account.id}
-                        symbol={symbol}
-                        account={account}
-                        locked={locked || !!blocked}
-                        queue={async (key, order) => {
-                          const ok = await act(
-                            () => queuePaper(account.account.id, key, order, token.trim()),
-                            "Paper order queued. It will be evaluated automatically.",
-                          );
-                          return ok;
-                        }}
-                        onSuccess={() => {}}
-                      />
-                    </div>
-                    <div className="mt-4">
-                      <SheetClose asChild>
-                        <Button variant="ghost" className="w-full">Close</Button>
-                      </SheetClose>
-                    </div>
-                  </SheetContent>
-                </Sheet>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-3 py-1 text-xs font-medium text-primary">
-                  Auto-managed
-                </span>
-              </div>
+              <Sheet>
+                <SheetTrigger asChild>
+                  <Button variant="outline" disabled={locked || !!blocked}>
+                    Queue order
+                  </Button>
+                </SheetTrigger>
+                <SheetContent className="w-full overflow-y-auto sm:max-w-md">
+                  <SheetHeader>
+                    <SheetTitle>Queue a paper order</SheetTitle>
+                  </SheetHeader>
+                  <div className="mt-4">
+                    <OrderForm
+                      key={account.account.id}
+                      symbol={symbol}
+                      account={account}
+                      locked={locked || !!blocked}
+                      queue={async (key, order) => {
+                        return act(
+                          () => queuePaper(account.account.id, key, order, token.trim()),
+                          "Paper order queued. It will be evaluated automatically.",
+                        );
+                      }}
+                      onSuccess={() => {}}
+                    />
+                  </div>
+                  <div className="mt-4">
+                    <SheetClose asChild>
+                      <Button variant="ghost" className="w-full">Close</Button>
+                    </SheetClose>
+                  </div>
+                </SheetContent>
+              </Sheet>
             </div>
+
+            {/* Stats */}
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              {[
-                ["Cash", account.account.cash],
-                ["Equity", account.equity],
-                ["Realized P&L", account.account.realized],
-                ["Unrealized P&L", account.unrealized],
-              ].map(([name, amount]) => (
-                <div key={name} className="rounded-md bg-muted/50 p-3">
-                  <dt className="text-xs text-muted-foreground">{name}</dt>
-                  <dd className="mt-1 text-sm font-semibold tabular-nums">
-                    {formatRupees(Number(amount))}
-                  </dd>
-                </div>
-              ))}
+              <Stat label="Cash" value={formatRupees(account.account.cash)} />
+              <Stat label="Equity" value={formatRupees(account.equity)} />
+              <Stat
+                label="Realized P&L"
+                value={formatRupees(account.account.realized)}
+                tone={account.account.realized > 0 ? "gain" : account.account.realized < 0 ? "loss" : undefined}
+              />
+              <Stat
+                label="Unrealized P&L"
+                value={formatRupees(account.unrealized)}
+                tone={account.unrealized > 0 ? "gain" : account.unrealized < 0 ? "loss" : undefined}
+              />
             </dl>
           </section>
 
-          <div className="grid gap-4">
-              <DataTable
-                title="Positions"
-                columns={["Symbol", "Qty", "Avg price", "Current", "P&L", "P&L %"]}
-                empty="No open positions"
-              >
-                {account.positions.map((p) => {
-                  const avgPrice = p.quantity > 0 ? Math.round(p.cost / p.quantity) : 0;
-                  const currentValue = p.mark * p.quantity;
-                  const pnl = currentValue - p.cost;
-                  const pnlPct = p.cost > 0 ? pnl / p.cost : 0;
-                  const pnlColor = pnl > 0 ? "text-gain" : pnl < 0 ? "text-loss" : "";
-                  return (
-                    <tr key={p.symbol}>
-                      <td>
-                        {p.symbol}
-                        <span className="block text-xs text-muted-foreground">{p.day}</span>
-                      </td>
-                      <td className="tabular-nums">{formatInt(p.quantity)}</td>
-                      <td className="tabular-nums">{formatRupees(avgPrice)}</td>
-                      <td className="tabular-nums">{formatRupees(p.mark)}</td>
-                      <td className={`tabular-nums ${pnlColor}`}>
-                        {pnl > 0 ? "▲ " : pnl < 0 ? "▼ " : "– "}{formatRupees(Math.abs(pnl))}
-                      </td>
-                      <td className={`tabular-nums ${pnlColor}`}>
-                        {pnl > 0 ? "▲ " : pnl < 0 ? "▼ " : "– "}{formatPct(Math.abs(pnlPct) * 100, 2)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </DataTable>
-              <DataTable
-                title="Orders"
-                columns={["Order", "Status", "Filled", "Action"]}
-                empty="No orders queued"
-              >
-                {account.orders.map((o) => (
-                  <tr key={o.id}>
-                    <td>
-                      {o.symbol}
-                      <span className="block text-xs text-muted-foreground">
-                        {o.side} · {KINDS[o.kind as PaperKind] ?? o.kind}
-                      </span>
-                    </td>
-                    <td className="capitalize">
-                      {o.status.replaceAll("_", " ")}
-                      {o.detail && (
-                        <span className="block max-w-60 text-xs normal-case text-muted-foreground">
-                          {o.detail}
-                        </span>
-                      )}
-                    </td>
-                    <td>
-                      {formatInt(o.filled)} / {formatInt(o.quantity)}
-                    </td>
-                    <td>
-                      {(o.status === "pending" || o.status === "partially_filled") && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={locked}
-                          onClick={() =>
-                            void act(
-                              () => cancelPaper(account.account.id, o.id, token.trim()),
-                              "Order cancelled.",
-                            )
-                          }
-                        >
-                          Cancel
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </DataTable>
-              <DataTable
-                title="Fills"
-                columns={["Session", "Symbol", "Shares", "Price", "Fees", "Realized P&L"]}
-                empty="No simulated fills"
-              >
-                {account.fills.map((f) => (
-                  <tr key={f.id}>
-                    <td>{f.day}</td>
-                    <td>
-                      {f.symbol}
-                      <span className="block text-xs text-muted-foreground">{f.side}</span>
-                    </td>
-                    <td>{formatInt(f.quantity)}</td>
-                    <td>{formatRupees(f.price)}</td>
-                    <td>
-                      <details>
-                        <summary className="cursor-pointer">{formatRupees(f.fees)}</summary>
-                        <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
-                          {f.charges.map(({ name, amount }) => (
-                            <li className="whitespace-nowrap capitalize" key={name}>
-                              {name.replaceAll("_", " ")} · {formatRupees(amount)}
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    </td>
-                    <td>{f.realized === null ? "—" : formatRupees(f.realized)}</td>
-                  </tr>
-                ))}
-              </DataTable>
+          {/* Tabbed tables */}
+          <div className={PANEL}>
+            <TabBar
+              active={activeTab}
+              onSelect={setActiveTab}
+              counts={{
+                positions: account.positions.length,
+                orders: account.orders.length,
+                fills: account.fills.length,
+              }}
+            />
+            <div className="mt-4">
+              {activeTab === "positions" && <PositionsTable account={account} />}
+              {activeTab === "orders" && (
+                <OrdersTable
+                  account={account}
+                  locked={locked}
+                  onCancel={(id) =>
+                    void act(() => cancelPaper(account.account.id, id, token.trim()), "Order cancelled.")
+                  }
+                />
+              )}
+              {activeTab === "fills" && <FillsTable account={account} />}
+            </div>
           </div>
         </>
       )}
 
-      <details className={PANEL}>
-        <summary className="cursor-pointer text-sm font-semibold">Paper controls</summary>
-        <p className="my-2 text-sm text-muted-foreground">
-          Pause and kill switch apply to all replay accounts. Pending orders remain on the ledger.
-        </p>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            disabled={locked}
-            onClick={() =>
-              void act(
-                () => paperControls({ paused: !listing.data.paused }, token.trim()),
-                listing.data.paused ? "Paper pause cleared." : "Paper trading paused.",
-              )
-            }
-          >
-            {listing.data.paused ? "Clear pause" : "Pause paper trading"}
-          </Button>
-          <Button
-            variant="outline"
-            disabled={locked}
-            onClick={() =>
-              void act(
-                () => paperControls({ killed: !listing.data.killed }, token.trim()),
-                listing.data.killed ? "Paper kill switch cleared." : "Paper kill switch enabled.",
-              )
-            }
-          >
-            {listing.data.killed ? "Clear kill switch" : "Enable kill switch"}
-          </Button>
-        </div>
-      </details>
+      {/* Paper controls — collapsed by default */}
+      {listing.data && (
+        <details className={PANEL}>
+          <summary className="cursor-pointer text-sm font-semibold">Paper controls</summary>
+          <p className="my-2 text-sm text-muted-foreground">
+            Pause and kill switch apply to all accounts. Requires admin token.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              disabled={locked}
+              onClick={() =>
+                void act(
+                  () => paperControls({ paused: !listing.data.paused }, token.trim()),
+                  listing.data.paused ? "Paper pause cleared." : "Paper trading paused.",
+                )
+              }
+            >
+              {listing.data.paused ? "Clear pause" : "Pause paper trading"}
+            </Button>
+            <Button
+              variant="outline"
+              disabled={locked}
+              onClick={() =>
+                void act(
+                  () => paperControls({ killed: !listing.data.killed }, token.trim()),
+                  listing.data.killed ? "Paper kill switch cleared." : "Paper kill switch enabled.",
+                )
+              }
+            >
+              {listing.data.killed ? "Clear kill switch" : "Enable kill switch"}
+            </Button>
+          </div>
+        </details>
+      )}
     </div>
   );
 }
+
+// ---------------------------------------------------------------------------
+// Order form (unchanged)
+// ---------------------------------------------------------------------------
 
 type Order = Parameters<typeof queuePaper>[2];
 function OrderForm({
@@ -468,7 +820,7 @@ function OrderForm({
     if (entry && protection && entry > protection && /^\d{1,7}$/.test(quantity))
       estimated = (entry - protection) * Number(quantity);
   } catch {
-    // The form shows detailed validation on submit.
+    // form validates on submit
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -489,7 +841,10 @@ function OrderForm({
       const fingerprint = JSON.stringify(order);
       if (intent.current?.fingerprint !== fingerprint)
         intent.current = { fingerprint, key: crypto.randomUUID() };
-      if (await queue(intent.current.key, order)) { intent.current = null; onSuccess?.(); }
+      if (await queue(intent.current.key, order)) {
+        intent.current = null;
+        onSuccess?.();
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Check the order fields.");
     }
@@ -510,9 +865,7 @@ function OrderForm({
         <datalist id="paper-equity-symbols">
           {symbols.data
             ?.filter((item) => item.exchange === "NSE" && item.kind === "equity")
-            .map((item) => (
-              <option key={item.symbol} value={item.symbol} />
-            ))}
+            .map((item) => <option key={item.symbol} value={item.symbol} />)}
         </datalist>
       </label>
       {symbols.error && (
@@ -523,88 +876,45 @@ function OrderForm({
       <div className="grid grid-cols-2 gap-2">
         <label className={label}>
           Side
-          <select
-            className={field}
-            value={side}
-            onChange={(e) => setSide(e.target.value as PaperSide)}
-          >
+          <select className={field} value={side} onChange={(e) => setSide(e.target.value as PaperSide)}>
             <option value="buy">Buy</option>
             <option value="sell">Sell holdings</option>
           </select>
         </label>
         <label className={label}>
           Shares
-          <input
-            className={field}
-            type="number"
-            min="1"
-            max="1000000"
-            step="1"
-            value={quantity}
-            onChange={(e) => setQuantity(e.target.value)}
-            required
-          />
+          <input className={field} type="number" min="1" max="1000000" step="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} required />
         </label>
       </div>
       <label className={label}>
         Order type
-        <select
-          className={field}
-          value={kind}
-          onChange={(e) => setKind(e.target.value as PaperKind)}
-        >
+        <select className={field} value={kind} onChange={(e) => setKind(e.target.value as PaperKind)}>
           {Object.entries(KINDS).map(([key, name]) => (
-            <option key={key} value={key}>
-              {name}
-            </option>
+            <option key={key} value={key}>{name}</option>
           ))}
         </select>
       </label>
       {hasLimit && (
         <label className={label}>
           Limit price (₹)
-          <input
-            className={field}
-            inputMode="decimal"
-            value={limit}
-            onChange={(e) => setLimit(e.target.value)}
-            required
-          />
+          <input className={field} inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} required />
         </label>
       )}
       {hasTrigger && (
         <label className={label}>
           Trigger price (₹)
-          <input
-            className={field}
-            inputMode="decimal"
-            value={trigger}
-            onChange={(e) => setTrigger(e.target.value)}
-            required
-          />
+          <input className={field} inputMode="decimal" value={trigger} onChange={(e) => setTrigger(e.target.value)} required />
         </label>
       )}
       {side === "buy" && (
         <div className="grid grid-cols-2 gap-2">
           <label className={label}>
             Risk stop (₹)
-            <input
-              className={field}
-              inputMode="decimal"
-              value={stop}
-              onChange={(e) => setStop(e.target.value)}
-              required={account.account.mode === "realistic"}
-            />
+            <input className={field} inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} required={account.account.mode === "realistic"} />
           </label>
           <label className={label}>
             Risk target (₹)
-            <input
-              className={field}
-              inputMode="decimal"
-              value={target}
-              onChange={(e) => setTarget(e.target.value)}
-              required={account.account.mode === "realistic"}
-            />
+            <input className={field} inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value)} required={account.account.mode === "realistic"} />
           </label>
         </div>
       )}
@@ -616,50 +926,8 @@ function OrderForm({
         Modelled slippage {account.slippageBps} bps · Up to {formatPct(account.volumeBps / 100, 2)}{" "}
         of session volume · Simulated fees
       </p>
-      {error && (
-        <p role="alert" className="text-sm text-loss">
-          {error}
-        </p>
-      )}
-      <Button type="submit" disabled={locked}>
-        Queue paper order
-      </Button>
+      {error && <p role="alert" className="text-sm text-loss">{error}</p>}
+      <Button type="submit" disabled={locked}>Queue paper order</Button>
     </form>
-  );
-}
-
-function DataTable({
-  title,
-  columns,
-  empty,
-  children,
-}: {
-  title: string;
-  columns: string[];
-  empty: string;
-  children: ReactNode[];
-}) {
-  return (
-    <section className={PANEL} aria-label={title}>
-      <h2 className="mb-2 font-semibold">{title}</h2>
-      {children.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{empty}</p>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm tabular-nums [&_td]:px-2 [&_td]:py-2 [&_tr]:border-b">
-            <thead className="text-xs text-muted-foreground">
-              <tr>
-                {columns.map((name) => (
-                  <th className="px-2 pb-2" key={name}>
-                    {name}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>{children}</tbody>
-          </table>
-        </div>
-      )}
-    </section>
   );
 }
