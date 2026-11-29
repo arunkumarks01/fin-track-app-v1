@@ -701,7 +701,7 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
             {/* Stats */}
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <Stat label="Cash" value={formatRupees(account.account.cash)} />
-              <Stat label="Equity" value={formatRupees(account.equity)} />
+              <Stat label="Total value" value={formatRupees(account.equity)} />
               <Stat
                 label="Realized P&L"
                 value={formatRupees(account.account.realized)}
