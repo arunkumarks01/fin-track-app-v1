@@ -46,21 +46,21 @@ async def compute_regime(conn: Any, as_of: datetime, settings: Any) -> RegimeCon
     vix_regime = "normal"
 
     vix_latest = await conn.fetchrow(
-        """SELECT close_paisa FROM app.ohlcv_candles
+        """SELECT close FROM app.ohlcv_candles
            WHERE symbol = 'NSE:INDIA VIX' AND timeframe = '1d' AND ts < $1
            ORDER BY ts DESC LIMIT 1""",
         max_ts,
     )
     # 5 sessions ago for trend direction
     vix_prior = await conn.fetchrow(
-        """SELECT close_paisa FROM app.ohlcv_candles
+        """SELECT close FROM app.ohlcv_candles
            WHERE symbol = 'NSE:INDIA VIX' AND timeframe = '1d' AND ts < $1
            ORDER BY ts DESC LIMIT 1 OFFSET 4""",
         max_ts,
     )
 
-    if vix_latest and vix_latest["close_paisa"]:
-        vix_val = vix_latest["close_paisa"] / 100.0  # paisa -> VIX points
+    if vix_latest and vix_latest["close"]:
+        vix_val = vix_latest["close"] / 100.0  # paisa -> VIX points
         vix_bps = round(vix_val * 100)
 
         if vix_val < cfg.regime_vix_low:
@@ -77,8 +77,8 @@ async def compute_regime(conn: Any, as_of: datetime, settings: Any) -> RegimeCon
             vix_regime = "high"
 
         # R6: VIX trend — falling is bullish
-        if vix_prior and vix_prior["close_paisa"]:
-            prev_val = vix_prior["close_paisa"] / 100.0
+        if vix_prior and vix_prior["close"]:
+            prev_val = vix_prior["close"] / 100.0
             if prev_val > 0:
                 if vix_val < prev_val * 0.95:
                     score += 10
@@ -115,8 +115,8 @@ async def compute_regime(conn: Any, as_of: datetime, settings: Any) -> RegimeCon
         WITH windowed AS (
           SELECT
             symbol,
-            close_paisa,
-            AVG(close_paisa::float) OVER (
+            close,
+            AVG(close::float) OVER (
               PARTITION BY symbol ORDER BY ts
               ROWS BETWEEN 49 PRECEDING AND CURRENT ROW
             ) AS sma50,
@@ -133,12 +133,12 @@ async def compute_regime(conn: Any, as_of: datetime, settings: Any) -> RegimeCon
             )
         ),
         latest AS (
-          SELECT symbol, close_paisa, sma50, window_count
+          SELECT symbol, close, sma50, window_count
           FROM windowed
           WHERE rn = 1
         )
         SELECT
-          COUNT(*) FILTER (WHERE close_paisa > sma50 AND window_count >= 50)::int AS above,
+          COUNT(*) FILTER (WHERE close > sma50 AND window_count >= 50)::int AS above,
           COUNT(*) FILTER (WHERE window_count >= 50)::int AS total
         FROM latest
         """,
