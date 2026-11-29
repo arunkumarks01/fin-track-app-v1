@@ -1,9 +1,18 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { ChartNoAxesCombined, RefreshCw } from "lucide-react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { ChartNoAxesCombined, Minus, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
-import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Line,
+  LineChart,
+  ReferenceLine,
+  XAxis,
+  YAxis,
+} from "recharts";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,6 +26,13 @@ import {
   type OptionExpiry,
   type PricingInputs,
 } from "@/lib/analytics";
+import {
+  computePayoff,
+  fetchStrategyCatalog,
+  type LegInput,
+  type OptionType,
+  type Side,
+} from "@/lib/options";
 import {
   formatDecimal,
   formatInt,
@@ -53,7 +69,36 @@ function Metric({ label, value, note }: { label: string; value: ReactNode; note?
   );
 }
 
+type Tab = "chain" | "builder";
+
 export function OptionsWorkspace() {
+  const [tab, setTab] = useState<Tab>("chain");
+
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      <nav className="flex gap-1 rounded-xl border bg-card p-1 w-fit" aria-label="Options tabs">
+        {(["chain", "builder"] as Tab[]).map((t) => (
+          <button
+            key={t}
+            onClick={() => setTab(t)}
+            className={`rounded-lg px-4 py-1.5 text-sm font-medium transition-colors ${
+              tab === t
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {t === "chain" ? "Chain analytics" : "Strategy builder"}
+          </button>
+        ))}
+      </nav>
+      {tab === "chain" ? <ChainTab /> : <StrategyBuilderTab />}
+    </div>
+  );
+}
+
+// ─── Chain analytics tab (unchanged logic) ────────────────────────────────────
+
+function ChainTab() {
   const listId = useId();
   const [symbolInput, setSymbolInput] = useState("NIFTY");
   const [rate, setRate] = useState("");
@@ -448,3 +493,474 @@ function ChainTable({ expiry }: { expiry: OptionExpiry }) {
     </div>
   );
 }
+
+// ─── Strategy builder tab ─────────────────────────────────────────────────────
+
+type LegDraft = {
+  option_type: OptionType;
+  side: Side;
+  strike: string; // ₹, converted to paisa on submit
+  premium: string; // ₹
+  quantity: string;
+  lot_size: string;
+};
+
+function emptyLeg(): LegDraft {
+  return {
+    option_type: "call",
+    side: "buy",
+    strike: "",
+    premium: "",
+    quantity: "1",
+    lot_size: "1",
+  };
+}
+
+function parseLeg(d: LegDraft, idx: number): LegInput {
+  const strike_rupees = parseFloat(d.strike);
+  const premium_rupees = parseFloat(d.premium);
+  const quantity = parseInt(d.quantity, 10);
+  const lot_size = parseInt(d.lot_size, 10);
+  if (!isFinite(strike_rupees) && d.option_type !== "stock")
+    throw new Error(`Leg ${idx + 1}: strike must be a number.`);
+  if (!isFinite(premium_rupees) || premium_rupees < 0)
+    throw new Error(`Leg ${idx + 1}: premium must be a non-negative number.`);
+  if (!Number.isInteger(quantity) || quantity < 1)
+    throw new Error(`Leg ${idx + 1}: quantity must be a positive integer.`);
+  if (!Number.isInteger(lot_size) || lot_size < 1)
+    throw new Error(`Leg ${idx + 1}: lot size must be a positive integer.`);
+  return {
+    option_type: d.option_type,
+    side: d.side,
+    strike_paisa: d.option_type === "stock" ? 0 : Math.round(strike_rupees * 100),
+    premium_paisa: Math.round(premium_rupees * 100),
+    quantity,
+    lot_size,
+  };
+}
+
+const OUTLOOK_COLOR: Record<string, string> = {
+  bullish: "text-gain",
+  bearish: "text-loss",
+  neutral: "text-muted-foreground",
+  volatile: "text-warn",
+};
+
+function StrategyBuilderTab() {
+  const catalogQuery = useQuery({
+    queryKey: ["options-strategy-catalog"],
+    queryFn: fetchStrategyCatalog,
+    staleTime: Infinity,
+  });
+
+  const [legs, setLegs] = useState<LegDraft[]>([emptyLeg()]);
+  const [spotInput, setSpotInput] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const payoffMutation = useMutation({
+    mutationFn: ({ legs, spot_paisa }: { legs: LegInput[]; spot_paisa: number | null }) =>
+      computePayoff(legs, spot_paisa),
+  });
+
+  const addLeg = () => {
+    if (legs.length < 8) setLegs((prev) => [...prev, emptyLeg()]);
+  };
+  const removeLeg = (idx: number) => setLegs((prev) => prev.filter((_, i) => i !== idx));
+  const updateLeg = (idx: number, patch: Partial<LegDraft>) =>
+    setLegs((prev) => prev.map((leg, i) => (i === idx ? { ...leg, ...patch } : leg)));
+
+  const applyTemplate = (legsCount: number, type: string) => {
+    // Pre-fill a template with legsCount empty legs typed for common structures
+    const templates: Record<string, LegDraft[]> = {
+      long_call: [{ ...emptyLeg(), option_type: "call", side: "buy" }],
+      long_put: [{ ...emptyLeg(), option_type: "put", side: "buy" }],
+      covered_call: [
+        { ...emptyLeg(), option_type: "stock", side: "buy" },
+        { ...emptyLeg(), option_type: "call", side: "sell" },
+      ],
+      protective_put: [
+        { ...emptyLeg(), option_type: "stock", side: "buy" },
+        { ...emptyLeg(), option_type: "put", side: "buy" },
+      ],
+      bull_call_spread: [
+        { ...emptyLeg(), option_type: "call", side: "buy" },
+        { ...emptyLeg(), option_type: "call", side: "sell" },
+      ],
+      bear_put_spread: [
+        { ...emptyLeg(), option_type: "put", side: "buy" },
+        { ...emptyLeg(), option_type: "put", side: "sell" },
+      ],
+      straddle: [
+        { ...emptyLeg(), option_type: "call", side: "buy" },
+        { ...emptyLeg(), option_type: "put", side: "buy" },
+      ],
+      short_straddle: [
+        { ...emptyLeg(), option_type: "call", side: "sell" },
+        { ...emptyLeg(), option_type: "put", side: "sell" },
+      ],
+      strangle: [
+        { ...emptyLeg(), option_type: "put", side: "buy" },
+        { ...emptyLeg(), option_type: "call", side: "buy" },
+      ],
+      short_strangle: [
+        { ...emptyLeg(), option_type: "put", side: "sell" },
+        { ...emptyLeg(), option_type: "call", side: "sell" },
+      ],
+      iron_condor: [
+        { ...emptyLeg(), option_type: "put", side: "buy" },
+        { ...emptyLeg(), option_type: "put", side: "sell" },
+        { ...emptyLeg(), option_type: "call", side: "sell" },
+        { ...emptyLeg(), option_type: "call", side: "buy" },
+      ],
+      iron_butterfly: [
+        { ...emptyLeg(), option_type: "put", side: "buy" },
+        { ...emptyLeg(), option_type: "put", side: "sell" },
+        { ...emptyLeg(), option_type: "call", side: "sell" },
+        { ...emptyLeg(), option_type: "call", side: "buy" },
+      ],
+    };
+    const tpl = templates[type];
+    setLegs(tpl ?? Array.from({ length: legsCount }, emptyLeg));
+    setFormError(null);
+    payoffMutation.reset();
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    try {
+      const parsed = legs.map(parseLeg);
+      const spotPaisa = spotInput.trim() ? Math.round(parseFloat(spotInput) * 100) : null;
+      if (spotInput.trim() && (!isFinite(spotPaisa!) || spotPaisa! <= 0)) {
+        throw new Error("Spot price must be a positive number.");
+      }
+      payoffMutation.mutate(
+        { legs: parsed, spot_paisa: spotPaisa ?? null },
+        { onError: (err) => setFormError(err instanceof Error ? err.message : String(err)) },
+      );
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const result = payoffMutation.data;
+
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      {/* Strategy catalog */}
+      {catalogQuery.data && (
+        <section className="rounded-xl border bg-card p-3 sm:p-4">
+          <h2 className="mb-3 text-sm font-semibold">Strategy templates</h2>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {catalogQuery.data.map((s) => (
+              <button
+                key={s.id}
+                onClick={() => applyTemplate(s.legs_count, s.id)}
+                className="rounded-lg border p-3 text-left hover:bg-muted/40 transition-colors"
+              >
+                <div className="flex items-start justify-between gap-1">
+                  <span className="text-sm font-medium">{s.name}</span>
+                  <span className={`text-xs capitalize ${OUTLOOK_COLOR[s.outlook] ?? ""}`}>
+                    {s.outlook}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground line-clamp-1">{s.description}</p>
+                <div className="mt-1.5 flex gap-2 text-xs text-muted-foreground">
+                  <span>
+                    Risk:{" "}
+                    <span className={s.max_risk === "unlimited" ? "text-loss" : "text-gain"}>
+                      {s.max_risk}
+                    </span>
+                  </span>
+                  <span>
+                    Reward:{" "}
+                    <span
+                      className={
+                        s.max_reward === "unlimited" ? "text-gain" : "text-muted-foreground"
+                      }
+                    >
+                      {s.max_reward}
+                    </span>
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Leg builder form */}
+      <form onSubmit={handleSubmit} className="rounded-xl border bg-card p-3 sm:p-4">
+        <h2 className="mb-3 text-sm font-semibold">Legs</h2>
+        <div className="flex flex-col gap-2">
+          {legs.map((leg, idx) => (
+            <LegRow
+              key={idx}
+              idx={idx}
+              leg={leg}
+              onChange={(patch) => updateLeg(idx, patch)}
+              onRemove={legs.length > 1 ? () => removeLeg(idx) : undefined}
+            />
+          ))}
+        </div>
+        <div className="mt-3 flex flex-wrap items-end gap-3">
+          {legs.length < 8 && (
+            <Button type="button" variant="outline" size="sm" onClick={addLeg}>
+              <Plus data-icon="inline-start" size={14} aria-hidden /> Add leg
+            </Button>
+          )}
+          <label className="grid gap-1 text-xs font-medium">
+            Spot price (₹, optional)
+            <Input
+              value={spotInput}
+              onChange={(e) => setSpotInput(e.target.value)}
+              inputMode="decimal"
+              placeholder="e.g. 24000"
+              className="w-36"
+              maxLength={10}
+            />
+          </label>
+          <Button type="submit" disabled={payoffMutation.isPending} className="ml-auto">
+            {payoffMutation.isPending ? "Computing…" : "Compute payoff"}
+          </Button>
+        </div>
+        {formError && (
+          <p className="mt-2 text-sm text-loss" role="alert">
+            {formError}
+          </p>
+        )}
+      </form>
+
+      {/* Payoff results */}
+      {result && <PayoffDiagram result={result} />}
+    </div>
+  );
+}
+
+function LegRow({
+  idx,
+  leg,
+  onChange,
+  onRemove,
+}: {
+  idx: number;
+  leg: LegDraft;
+  onChange: (patch: Partial<LegDraft>) => void;
+  onRemove?: () => void;
+}) {
+  return (
+    <div className="grid gap-2 rounded-lg border p-2 sm:grid-cols-[auto_auto_1fr_1fr_1fr_1fr_auto] sm:items-center">
+      <span className="text-xs font-medium text-muted-foreground w-6">#{idx + 1}</span>
+      <select
+        value={leg.side}
+        onChange={(e) => onChange({ side: e.target.value as Side })}
+        className="h-8 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-ring"
+        aria-label={`Leg ${idx + 1} side`}
+      >
+        <option value="buy">Buy</option>
+        <option value="sell">Sell</option>
+      </select>
+      <select
+        value={leg.option_type}
+        onChange={(e) => onChange({ option_type: e.target.value as OptionType })}
+        className="h-8 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-ring"
+        aria-label={`Leg ${idx + 1} type`}
+      >
+        <option value="call">Call</option>
+        <option value="put">Put</option>
+        <option value="stock">Stock</option>
+      </select>
+      <label className="grid gap-0.5 text-xs font-medium text-muted-foreground">
+        Strike (₹)
+        <Input
+          value={leg.strike}
+          onChange={(e) => onChange({ strike: e.target.value })}
+          inputMode="decimal"
+          placeholder={leg.option_type === "stock" ? "n/a" : "e.g. 24000"}
+          disabled={leg.option_type === "stock"}
+          maxLength={10}
+        />
+      </label>
+      <label className="grid gap-0.5 text-xs font-medium text-muted-foreground">
+        Premium (₹)
+        <Input
+          value={leg.premium}
+          onChange={(e) => onChange({ premium: e.target.value })}
+          inputMode="decimal"
+          placeholder="e.g. 150"
+          maxLength={10}
+        />
+      </label>
+      <label className="grid gap-0.5 text-xs font-medium text-muted-foreground">
+        Qty × lot
+        <div className="flex gap-1">
+          <Input
+            value={leg.quantity}
+            onChange={(e) => onChange({ quantity: e.target.value })}
+            inputMode="numeric"
+            placeholder="1"
+            maxLength={5}
+            className="w-16"
+          />
+          <Input
+            value={leg.lot_size}
+            onChange={(e) => onChange({ lot_size: e.target.value })}
+            inputMode="numeric"
+            placeholder="1"
+            maxLength={5}
+            className="w-16"
+          />
+        </div>
+      </label>
+      {onRemove ? (
+        <button
+          type="button"
+          onClick={onRemove}
+          className="text-muted-foreground hover:text-loss transition-colors"
+          aria-label={`Remove leg ${idx + 1}`}
+        >
+          <Minus size={16} aria-hidden />
+        </button>
+      ) : (
+        <span className="w-4" />
+      )}
+    </div>
+  );
+}
+
+function fmt(paisa: number): string {
+  const rupees = paisa / 100;
+  if (Math.abs(rupees) >= 100000) return `₹${(rupees / 100000).toFixed(1)}L`;
+  if (Math.abs(rupees) >= 1000) return `₹${(rupees / 1000).toFixed(1)}K`;
+  return `₹${rupees.toFixed(2)}`;
+}
+
+function PayoffDiagram({ result }: { result: Awaited<ReturnType<typeof computePayoff>> }) {
+  const maxPnl = result.max_profit_paisa;
+  const maxLoss = result.max_loss_paisa;
+  const net = result.net_premium_paisa;
+  const breakevens = result.breakeven_prices_paisa;
+
+  // Downsample curve to ~150 points for rendering
+  const curve = result.curve;
+  const step = Math.max(1, Math.floor(curve.length / 150));
+  const chartData = curve
+    .filter((_, i) => i % step === 0)
+    .map((p) => ({
+      price: p.price_paisa / 100,
+      pnl: p.pnl_paisa / 100,
+    }));
+
+  return (
+    <section aria-label="Payoff diagram" className="rounded-xl border bg-card">
+      <div className="p-3 sm:p-4">
+        <h2 className="mb-3 font-semibold">Payoff at expiry</h2>
+        {/* Stats bar */}
+        <dl className="mb-4 grid grid-cols-2 gap-px border rounded-lg bg-border lg:grid-cols-4">
+          <div className="bg-card px-3 py-2.5">
+            <dt className="text-xs font-medium text-muted-foreground">Net premium</dt>
+            <dd
+              className={`mt-1 text-base font-semibold tabular-nums ${net >= 0 ? "text-gain" : "text-loss"}`}
+            >
+              {net >= 0 ? "Credit " : "Debit "}
+              {fmt(Math.abs(net))}
+            </dd>
+          </div>
+          <div className="bg-card px-3 py-2.5">
+            <dt className="text-xs font-medium text-muted-foreground">Max profit</dt>
+            <dd className="mt-1 text-base font-semibold tabular-nums text-gain">
+              {maxPnl === null ? "Unlimited ▲" : fmt(maxPnl)}
+            </dd>
+          </div>
+          <div className="bg-card px-3 py-2.5">
+            <dt className="text-xs font-medium text-muted-foreground">Max loss</dt>
+            <dd className="mt-1 text-base font-semibold tabular-nums text-loss">
+              {maxLoss === null ? "Unlimited ▼" : fmt(maxLoss)}
+            </dd>
+          </div>
+          <div className="bg-card px-3 py-2.5">
+            <dt className="text-xs font-medium text-muted-foreground">Breakeven</dt>
+            <dd className="mt-1 text-base font-semibold tabular-nums">
+              {breakevens.length > 0
+                ? breakevens.map((b) => `₹${(b / 100).toFixed(0)}`).join(" / ")
+                : "—"}
+            </dd>
+          </div>
+        </dl>
+
+        {/* Payoff chart */}
+        <ChartContainer
+          config={{
+            pnl: { label: "P&L (₹)", color: "var(--chart-1)" },
+          }}
+          className="h-64 w-full aspect-auto"
+        >
+          <LineChart data={chartData} accessibilityLayer>
+            <CartesianGrid vertical={false} />
+            <XAxis
+              dataKey="price"
+              tickFormatter={(v) => `₹${v >= 1000 ? `${(v / 1000).toFixed(0)}K` : v}`}
+              minTickGap={48}
+              tickLine={false}
+            />
+            <YAxis
+              tickFormatter={(v) =>
+                `₹${v >= 1000 ? `${(v / 1000).toFixed(0)}K` : v < -1000 ? `${(v / 1000).toFixed(0)}K` : v}`
+              }
+              width={72}
+              tickLine={false}
+            />
+            <ReferenceLine y={0} stroke="var(--border)" strokeWidth={1.5} />
+            {breakevens.map((be) => (
+              <ReferenceLine
+                key={be}
+                x={be / 100}
+                stroke="var(--muted-foreground)"
+                strokeDasharray="4 2"
+                label={{ value: `₹${(be / 100).toFixed(0)}`, position: "top", fontSize: 10 }}
+              />
+            ))}
+            {result.spot_paisa && (
+              <ReferenceLine
+                x={result.spot_paisa / 100}
+                stroke="var(--chart-2)"
+                strokeDasharray="4 2"
+                label={{ value: "Spot", position: "top", fontSize: 10 }}
+              />
+            )}
+            <ChartTooltip
+              content={
+                <ChartTooltipContent
+                  labelFormatter={(v) => `Price: ₹${Number(v).toFixed(2)}`}
+                  formatter={(v) => [`₹${Number(v).toFixed(2)}`, "P&L"]}
+                />
+              }
+            />
+            <Line
+              dataKey="pnl"
+              stroke="var(--color-pnl)"
+              strokeWidth={2}
+              dot={false}
+              isAnimationActive={false}
+            />
+          </LineChart>
+        </ChartContainer>
+      </div>
+
+      {/* Leg summary table */}
+      {result.curve.length > 0 && (
+        <div className="border-t px-3 py-2 sm:px-4">
+          <p className="text-xs text-muted-foreground">
+            {result.curve.length} price points ·{" "}
+            {breakevens.length === 0
+              ? "No breakevens in range"
+              : `${breakevens.length} breakeven${breakevens.length > 1 ? "s" : ""}`}
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// Re-export for tree-shaking clarity
+export { Trash2 };

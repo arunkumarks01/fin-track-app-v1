@@ -66,7 +66,7 @@ def test_fails_closed_for_unordered_sessions_or_unsupported_order() -> None:
 
 
 def test_phase6_parity_backtest_and_paper_share_same_fee_model() -> None:
-    """Phase 6 gate: replay engine and paper sandbox use the same fees(); realized P&L must match."""
+    """Phase 6 gate: replay and paper sandbox use the same fees(); realized P&L must match."""
     cfg = PaperParameters(slippage_bps=0, volume_bps=10000)
     buy_price, sell_price, qty = 10_000, 11_000, 20
 
@@ -75,8 +75,16 @@ def test_phase6_parity_backtest_and_paper_share_same_fee_model() -> None:
     # Day 2 close → sell instruction. Sell fills on day 3 open (= sell_price).
     result = replay(
         [
-            Session(date(2026, 1, 1), Bar(buy_price, buy_price, buy_price, buy_price, 100), order("buy", qty)),
-            Session(date(2026, 1, 2), Bar(buy_price, buy_price, buy_price, buy_price, 100), order("sell", qty)),
+            Session(
+                date(2026, 1, 1),
+                Bar(buy_price, buy_price, buy_price, buy_price, 100),
+                order("buy", qty),
+            ),
+            Session(
+                date(2026, 1, 2),
+                Bar(buy_price, buy_price, buy_price, buy_price, 100),
+                order("sell", qty),
+            ),
             Session(date(2026, 1, 3), Bar(sell_price, sell_price, sell_price, sell_price, 100)),
         ],
         1_000_000,
