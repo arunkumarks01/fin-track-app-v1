@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { fetchKiteStatus } from "@/lib/admin";
+import { useMode } from "@/lib/mode";
 
 function KiteBadge() {
   const q = useQuery({
@@ -36,6 +37,29 @@ function KiteBadge() {
   );
 }
 
+function ModeToggle() {
+  const { mode, toggle } = useMode();
+  return (
+    <button
+      type="button"
+      onClick={toggle}
+      title={
+        mode === "beginner"
+          ? "Beginner mode — simplified view. Click to switch to Pro."
+          : "Pro mode — full detail. Click to switch to Beginner."
+      }
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors ${
+        mode === "beginner"
+          ? "border-primary/30 bg-primary/10 text-primary"
+          : "border-border text-muted-foreground hover:text-foreground"
+      }`}
+    >
+      <span className={`size-1.5 rounded-full ${mode === "beginner" ? "bg-primary" : "bg-muted-foreground/50"}`} />
+      {mode === "beginner" ? "Beginner" : "Pro"}
+    </button>
+  );
+}
+
 export function AppHeader() {
   return (
     <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-3 border-b bg-background/90 px-4 backdrop-blur sm:px-6">
@@ -44,6 +68,7 @@ export function AppHeader() {
       <StockSearch />
       <div className="ml-auto flex items-center gap-2">
         <KiteBadge />
+        <ModeToggle />
         <Badge
           className="border-warn/60 bg-warn/15 text-warn"
           variant="outline"

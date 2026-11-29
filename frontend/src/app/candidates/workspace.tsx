@@ -16,6 +16,7 @@ import {
   formatPct,
   formatRupees,
 } from "@/lib/format";
+import { useMode } from "@/lib/mode";
 import {
   type Candidate,
   type CandidateInstrument,
@@ -124,6 +125,7 @@ function explanation(item: Candidate): string {
 }
 
 export function CandidateWorkspace() {
+  const { isBeginner } = useMode();
   const [symbol, setSymbol] = useState(INITIAL.symbol);
   const [selected, select] = useState(INITIAL);
   const [picked, setPicked] = useState<string | null>(null);
@@ -273,7 +275,7 @@ export function CandidateWorkspace() {
             {query.error.message}
           </p>
         )}
-        {result && result.score && (matches.length > 0 || result.score.blocked) && (
+        {!isBeginner && result && result.score && (matches.length > 0 || result.score.blocked) && (
           <ScoreBreakdown score={result.score} />
         )}
         {result && (
@@ -304,7 +306,7 @@ export function CandidateWorkspace() {
                   </button>
                 );
               })}
-              {checks.length > 0 && (
+              {!isBeginner && checks.length > 0 && (
                 <button
                   type="button"
                   aria-expanded={diagnostics}
@@ -318,8 +320,8 @@ export function CandidateWorkspace() {
               )}
             </div>
 
-            {/* Checks list (expandable) */}
-            {diagnostics && (
+            {/* Checks list (expandable, pro only) */}
+            {!isBeginner && diagnostics && (
               <ul
                 id="candidate-checks"
                 aria-label="Strategy checks"
@@ -337,6 +339,7 @@ export function CandidateWorkspace() {
                   item={active}
                   report={result}
                   instrument={selected.instrument}
+                  isBeginner={isBeginner}
                 />
               ) : (
                 <div className="px-5 py-6 sm:px-6">
@@ -521,14 +524,16 @@ function ExplainPanel({
   mode,
   instrument,
   riskRupees,
+  autoLoad = false,
 }: {
   symbol: string;
   strategyId: string;
   mode: CandidateMode;
   instrument: CandidateInstrument;
   riskRupees: number | null;
+  autoLoad?: boolean;
 }) {
-  const [requested, setRequested] = useState(false);
+  const [requested, setRequested] = useState(autoLoad);
   const [question, setQuestion] = useState("");
   const [answers, setAnswers] = useState<{ q: string; a: string }[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -787,10 +792,12 @@ function CandidateDetail({
   item,
   report,
   instrument,
+  isBeginner,
 }: {
   item: Candidate;
   report: CandidateReport;
   instrument: CandidateInstrument;
+  isBeginner: boolean;
 }) {
   const [status, statusColor] = STATUS[item.status];
   const { conviction, contract } = item;
@@ -805,7 +812,7 @@ function CandidateDetail({
               {report.symbol} · {direction(item)}
             </p>
           </div>
-          <ConvictionChip conviction={conviction} status={item.status} />
+          {!isBeginner && <ConvictionChip conviction={conviction} status={item.status} />}
         </div>
         <p className="mt-3 text-sm leading-relaxed">{explanation(item)}</p>
         {item.invalidation && (
@@ -821,6 +828,7 @@ function CandidateDetail({
           mode={report.mode}
           instrument={instrument}
           riskRupees={item.tradePlan?.risk ?? null}
+          autoLoad={isBeginner}
         />
       )}
       {item.status === "matched" && <TradePlanPanel plan={item.tradePlan} />}
@@ -832,7 +840,7 @@ function CandidateDetail({
         </Button>
       )}
       <SetupChart item={item} report={report} />
-      {contract && (
+      {!isBeginner && contract && (
         <section aria-label="Contract details" className="border-t pt-3">
           <h3 className="text-sm font-semibold">Contract details</h3>
           <p className="mt-1 text-sm">
@@ -854,48 +862,50 @@ function CandidateDetail({
           )}
         </section>
       )}
-      <details className="border-t pt-3">
-        <summary className="cursor-pointer text-sm font-semibold">
-          Rule evidence{" "}
-          <span className="font-normal text-muted-foreground">· {item.evidence.length}</span>
-        </summary>
-        <div className="mt-2 overflow-x-auto">
-          <table className="w-full min-w-[25rem] text-left text-xs">
-            <thead className="text-muted-foreground">
-              <tr>
-                <th className="p-2">Rule</th>
-                <th className="p-2">Observed</th>
-                <th className="p-2">Required</th>
-                <th className="p-2">Result</th>
-              </tr>
-            </thead>
-            <tbody>
-              {item.evidence.map((e, index) => (
-                <tr key={`${e.field}-${index}`} className="border-t">
-                  <td className="p-2">
-                    {e.label}
-                    {e.previous && report.previousBar !== null && (
-                      <span className="block text-muted-foreground">
-                        {time(report.previousBar, report.mode)}
-                      </span>
-                    )}
-                  </td>
-                  <td className="p-2 tabular-nums">{display(e.observed, e.field)}</td>
-                  <td className="p-2 tabular-nums">
-                    {e.comparator} {display(e.threshold, e.thresholdField ?? e.field)}
-                  </td>
-                  <td
-                    className={`p-2 ${e.result === "pass" ? "text-gain" : e.result === "unavailable" ? "text-warn" : "text-muted-foreground"}`}
-                  >
-                    {e.result === "pass" ? "Pass" : e.result === "fail" ? "Fail" : "Unavailable"}
-                  </td>
+      {!isBeginner && (
+        <details className="border-t pt-3">
+          <summary className="cursor-pointer text-sm font-semibold">
+            Rule evidence{" "}
+            <span className="font-normal text-muted-foreground">· {item.evidence.length}</span>
+          </summary>
+          <div className="mt-2 overflow-x-auto">
+            <table className="w-full min-w-[25rem] text-left text-xs">
+              <thead className="text-muted-foreground">
+                <tr>
+                  <th className="p-2">Rule</th>
+                  <th className="p-2">Observed</th>
+                  <th className="p-2">Required</th>
+                  <th className="p-2">Result</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
-      <DataNotes report={report} />
+              </thead>
+              <tbody>
+                {item.evidence.map((e, index) => (
+                  <tr key={`${e.field}-${index}`} className="border-t">
+                    <td className="p-2">
+                      {e.label}
+                      {e.previous && report.previousBar !== null && (
+                        <span className="block text-muted-foreground">
+                          {time(report.previousBar, report.mode)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="p-2 tabular-nums">{display(e.observed, e.field)}</td>
+                    <td className="p-2 tabular-nums">
+                      {e.comparator} {display(e.threshold, e.thresholdField ?? e.field)}
+                    </td>
+                    <td
+                      className={`p-2 ${e.result === "pass" ? "text-gain" : e.result === "unavailable" ? "text-warn" : "text-muted-foreground"}`}
+                    >
+                      {e.result === "pass" ? "Pass" : e.result === "fail" ? "Fail" : "Unavailable"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
+      {!isBeginner && <DataNotes report={report} />}
     </div>
   );
 }
