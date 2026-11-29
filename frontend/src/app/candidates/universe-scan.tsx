@@ -30,11 +30,18 @@ function ScorePill({ score }: { score: number }) {
   );
 }
 
+type ScanRegime = {
+  label: "bull" | "neutral" | "caution" | "bear";
+  detail: string;
+};
+
 type SavedScan = {
   asOf: string;
   evaluated: number;
+  provisional: boolean;
   unavailable: string[];
   matches: ScanMatch[];
+  regime: ScanRegime | null;
 };
 
 function parseHistory(value: unknown): SavedScan[] {
@@ -82,11 +89,24 @@ function parseHistory(value: unknown): SavedScan[] {
       const score = typeof rawScore === "number" ? rawScore : null;
       return { symbol: match.symbol, strategies, score };
     });
+    const rawRegime =
+      "regime" in report && report.regime && typeof report.regime === "object"
+        ? (report.regime as Record<string, unknown>)
+        : null;
+    const regime: ScanRegime | null =
+      rawRegime && typeof rawRegime.label === "string"
+        ? {
+            label: rawRegime.label as ScanRegime["label"],
+            detail: typeof rawRegime.detail === "string" ? rawRegime.detail : "",
+          }
+        : null;
     return {
       asOf: report.as_of,
       evaluated: report.symbols_evaluated,
+      provisional: report.provisional === true,
       unavailable: report.symbols_unavailable as string[],
       matches,
+      regime,
     };
   });
 }
@@ -119,7 +139,15 @@ export function UniverseScan({
   const reports = history.data ?? [];
   const report = reports[scanIndex] ?? reports[0];
   const count = report?.matches.length ?? 0;
-  const scanLabel = report ? formatIstDateTime(report.asOf) : "—";
+  const scanLabel = report
+    ? `${formatIstDateTime(report.asOf)}${report.provisional ? " (provisional)" : ""}`
+    : "—";
+  const regimeColors: Record<string, string> = {
+    bull: "bg-gain/15 text-gain",
+    neutral: "bg-muted text-muted-foreground",
+    caution: "bg-warn/15 text-warn",
+    bear: "bg-loss/15 text-loss",
+  };
 
   return (
     <div className="rounded-xl border bg-card">
@@ -166,6 +194,18 @@ export function UniverseScan({
       {history.error && <p className="px-3 py-4 text-xs text-loss">{history.error.message}</p>}
       {!history.isPending && !history.error && reports.length === 0 && (
         <p className="px-3 py-4 text-xs text-muted-foreground">No scans yet.</p>
+      )}
+
+      {/* Regime badge (when available) */}
+      {report?.regime && (
+        <div className="border-b px-3 py-1.5">
+          <span
+            className={`inline-block rounded px-2 py-0.5 text-xs font-medium ${regimeColors[report.regime.label] ?? regimeColors.neutral}`}
+            title={report.regime.detail}
+          >
+            {report.regime.label} market
+          </span>
+        </div>
       )}
 
       {/* Summary row (mobile toggle) */}

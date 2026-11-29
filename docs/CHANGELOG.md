@@ -1,5 +1,42 @@
 # Changelog
 
+## [Unreleased] — Pipeline-stage composite scoring (7-stage, regime-aware, gates)
+
+- New **scoring pipeline** replacing flat 4-stage score:
+  - `app/scoring/regime.py`: `RegimeContext` + `compute_regime()` — queries India VIX, FII
+    index-futures OI, and cross-sectional SMA50 breadth to classify market as
+    bull / neutral / caution / bear with a score from −60 to +60.
+  - `app/scoring/gates.py`: `GateResult` + `check_gates()` — G1 market cap (≥500 Cr), G2
+    liquidity (avg daily value ≥₹1 Cr), G3 ASM/GSM stub, G4 earnings blackout (via
+    `app.board_meetings`), G5 price band stub, G6 R:R and stop-distance quality.
+  - `app/scoring/dimensions.py`: `SetupType` detection (BREAKOUT near 20d/52w high, PULLBACK
+    near EMA20/50) + `DimensionScore` with D1–D6 (EMA50 slope, setup zone, ADX/DI momentum,
+    delivery %, relative strength, Bollinger squeeze) and extension penalty.
+  - `app/scoring/pipeline.py`: `PipelineScore` / `PipelineStage` frozen dataclasses; 7 stages
+    (market_setup, TA, FA, news, strategy, risk, QC); regime multiplier (bull 1.15×, bear 0.75×)
+    applied to TA+FA; `PipelineScore.with_news()` swaps the news stage without a DB call;
+    gate failures block the QC stage and zero the total.
+- `app/db/migrations/0024_scoring_pipeline.sql`: three new tables —
+  `app.market_regime_daily`, `app.candidate_scores_daily`, `app.candidate_outcomes`.
+- `app/scoring/parameters.py`: 25 new tunable fields (regime thresholds, gate thresholds,
+  setup detection distances, dimension thresholds) all configurable via `.env`.
+- `app/scoring/reports.py` / `scans.py`: use `compute_pipeline_score` instead of `score_candidate`;
+  regime computed once per scan and passed to each symbol (avoids N identical DB queries); scan
+  report includes `provisional: bool` (close-of-day bars are provisional until 08:15 next morning)
+  and `regime` object.
+- `app/api/scoring.py`: strips `_pipeline_score` from result, calls `.with_news()` after news
+  classification (no second DB round-trip).
+- Frontend — `src/lib/scoring.ts`: `parseScore()` returns `blocked`, `blockReasons`,
+  `regimeLabel`, `setupType`; `parseStageScore()` returns `blocked` / `blockReason`.
+- `workspace.tsx`: blocked pipeline shows red total, "BLOCKED" badge, grayed-out stage rows with
+  block reasons; stage progress bar color follows gain/warn/primary thresholds.
+- `universe-scan.tsx`: regime badge (bull/neutral/caution/bear, color-coded) shown between scan
+  time picker and match list; provisional scans labelled "(provisional)".
+- **40 unit tests** in `tests/unit/test_pipeline.py` covering setup detection, all D1–D6
+  dimension paths, extension penalty, `_news_stage_points`, `_regime_to_stage_pts`,
+  `_regime_multiplier_bps`, `PipelineScore.with_news()`, blocked score preservation, `to_dict()`
+  round-trip.
+
 ## [Unreleased] — Composite candidate score (signal / volume / trend / news)
 
 - New `app/scoring/score.py`: pure, deterministic four-stage scoring function.

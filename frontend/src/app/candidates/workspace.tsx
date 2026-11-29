@@ -272,7 +272,9 @@ export function CandidateWorkspace() {
             {query.error.message}
           </p>
         )}
-        {result && result.score && matches.length > 0 && <ScoreBreakdown score={result.score} />}
+        {result && result.score && (matches.length > 0 || result.score.blocked) && (
+          <ScoreBreakdown score={result.score} />
+        )}
         {result && (
           <section
             aria-label="Candidate evaluation"
@@ -560,45 +562,118 @@ function ExplainPanel({
   );
 }
 
+const REGIME_COLORS: Record<string, string> = {
+  bull: "bg-gain/15 text-gain ring-gain/30",
+  neutral: "bg-muted text-muted-foreground ring-border",
+  caution: "bg-warn/15 text-warn ring-warn/30",
+  bear: "bg-loss/15 text-loss ring-loss/30",
+};
+
+const SETUP_COLORS: Record<string, string> = {
+  BREAKOUT: "bg-primary/10 text-primary ring-primary/30",
+  PULLBACK: "bg-primary/10 text-primary ring-primary/30",
+  NONE: "bg-muted text-muted-foreground ring-border",
+};
+
 function ScoreBreakdown({ score }: { score: CandidateScore | null }) {
   if (!score) return null;
-  const pct = Math.round((score.total / score.maxTotal) * 100);
+  const pct = score.blocked ? 0 : Math.round((score.total / score.maxTotal) * 100);
+  const totalColor =
+    score.blocked
+      ? "text-loss"
+      : pct >= 60
+        ? "text-gain"
+        : pct >= 35
+          ? "text-warn"
+          : "text-foreground";
+
   return (
     <section aria-label="Candidate score" className="rounded-xl border bg-card">
-      <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
-        <span className="text-sm font-semibold">Score</span>
+      {/* Header: total + regime + setup type */}
+      <div className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
+        <span className="text-sm font-semibold">Pipeline Score</span>
         <div className="flex items-baseline gap-1.5">
-          <span className="text-2xl font-bold tabular-nums">{score.total}</span>
+          <span className={`text-2xl font-bold tabular-nums ${totalColor}`}>{score.total}</span>
           <span className="text-xs text-muted-foreground">/ {score.maxTotal}</span>
-          <span className="ml-1 text-xs text-muted-foreground">({pct}%)</span>
+        </div>
+        <div className="ml-auto flex flex-wrap gap-1.5">
+          {score.regimeLabel && (
+            <span
+              className={`rounded px-2 py-0.5 text-xs font-medium ring-1 ${REGIME_COLORS[score.regimeLabel] ?? REGIME_COLORS.neutral}`}
+            >
+              {score.regimeLabel}
+            </span>
+          )}
+          {score.setupType && score.setupType !== "NONE" && (
+            <span
+              className={`rounded px-2 py-0.5 text-xs font-medium ring-1 ${SETUP_COLORS[score.setupType] ?? SETUP_COLORS.NONE}`}
+            >
+              {score.setupType}
+            </span>
+          )}
         </div>
       </div>
+
+      {/* Block reasons */}
+      {score.blocked && score.blockReasons.length > 0 && (
+        <div className="border-b bg-loss/5 px-4 py-2.5">
+          <p className="text-xs font-medium text-loss">Gates failed — score zeroed</p>
+          <ul className="mt-1 space-y-0.5">
+            {score.blockReasons.map((reason) => (
+              <li key={reason} className="text-xs text-loss/80">
+                ▸ {reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Stage rows */}
       <div className="divide-y">
         {score.stages.map((stage) => {
-          const fill = Math.max(0, Math.round((stage.points / stage.maxPoints) * 100));
-          const pointColor =
-            stage.points > 0
+          const fill = stage.blocked
+            ? 0
+            : Math.max(0, Math.round((Math.max(0, stage.points) / stage.maxPoints) * 100));
+          const pointColor = stage.blocked
+            ? "text-loss"
+            : stage.points > 0
               ? "text-gain"
               : stage.points < 0
                 ? "text-loss"
                 : "text-muted-foreground";
           return (
-            <div key={stage.name} className="flex items-start gap-3 px-4 py-2.5">
+            <div
+              key={stage.name}
+              className={`flex items-start gap-3 px-4 py-2.5 ${stage.blocked ? "bg-loss/5" : ""}`}
+            >
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-medium">{stage.label}</p>
-                <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-muted">
-                  <div
-                    className="h-full rounded-full bg-primary/60 transition-all"
-                    style={{ width: `${fill}%` }}
-                  />
-                </div>
+                <p className="text-xs font-medium">
+                  {stage.label}
+                  {stage.blocked && (
+                    <span className="ml-2 rounded bg-loss/15 px-1.5 py-0.5 text-xs text-loss">
+                      blocked
+                    </span>
+                  )}
+                </p>
+                {!stage.blocked && (
+                  <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        fill >= 60 ? "bg-gain" : fill >= 35 ? "bg-warn" : "bg-primary/50"
+                      }`}
+                      style={{ width: `${fill}%` }}
+                    />
+                  </div>
+                )}
                 <p className="mt-1 text-xs text-muted-foreground">{stage.detail}</p>
               </div>
               <span className={`shrink-0 text-sm font-semibold tabular-nums ${pointColor}`}>
-                {stage.points > 0 ? `+${stage.points}` : stage.points}
-                <span className="ml-1 font-normal text-muted-foreground text-xs">
-                  / {stage.maxPoints}
-                </span>
+                {stage.blocked ? "—" : stage.points > 0 ? `+${stage.points}` : stage.points}
+                {!stage.blocked && (
+                  <span className="ml-1 text-xs font-normal text-muted-foreground">
+                    / {stage.maxPoints}
+                  </span>
+                )}
               </span>
             </div>
           );

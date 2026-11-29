@@ -13,8 +13,9 @@ from app.core.tradingdate import MARKET_TZ
 from app.risk.report import attach_plans
 from app.scoring.calibration import conviction, model_key
 from app.scoring.contracts import futures_candidate, option_candidate
+from app.scoring.pipeline import PipelineScore, compute_pipeline_score
+from app.scoring.regime import RegimeContext
 from app.scoring.rules import BUILT_INS, Instrument, Mode, Strategy, Value, assess
-from app.scoring.score import score_candidate
 
 _BUILT_IN_IDS = frozenset(strategy.id for strategy in BUILT_INS)
 
@@ -85,6 +86,7 @@ async def candidate_report(
     *,
     include_trade_plans: bool = False,
     paper_account_id: int | None = None,
+    regime: RegimeContext | None = None,
 ) -> dict[str, Any]:
     market = await indicator_report(
         conn,
@@ -209,7 +211,29 @@ async def candidate_report(
             paper_account_id,
         )
     matched = [e for e in evaluations if e["status"] == "matched"]
-    score = score_candidate(matched, current, news=None)
+    fundamentals_dict: dict[str, Any] | None = (
+        {
+            "trade_date": fundamentals["trade_date"].isoformat(),
+            "market_cap_paisa": fundamentals["market_cap_paisa"],
+            "issue_size": fundamentals["issue_size"],
+        }
+        if fundamentals
+        else None
+    )
+    # Compute pipeline score (news=None; recomputed with real news at API boundary).
+    score: PipelineScore = await compute_pipeline_score(
+        conn,
+        symbol,
+        mode,
+        as_of,
+        matched,
+        current,
+        previous,
+        fundamentals_dict,
+        news=None,
+        settings=settings,
+        regime=regime,
+    )
     return {
         "symbol": symbol,
         "mode": mode,
@@ -221,17 +245,13 @@ async def candidate_report(
         "previous_bar": prior["t"] if prior else None,
         "latest_benchmark_session": market["latest_benchmark_session"],
         "data_status": "behind_benchmark" if market["behind_benchmark"] else market["status"],
-        "fundamentals": {
-            "trade_date": fundamentals["trade_date"].isoformat(),
-            "market_cap_paisa": fundamentals["market_cap_paisa"],
-            "issue_size": fundamentals["issue_size"],
-        }
-        if fundamentals
-        else None,
+        "fundamentals": fundamentals_dict,
         "evaluations": evaluations,
-        # _ctx is stripped at the API boundary; scan_universe uses it to recompute
-        # score after sorting without news (news is not available in the scan loop).
+        # Internal keys stripped at the API boundary:
+        # _pipeline_score is used to call .with_news() without a DB round-trip.
         "_ctx": current,
+        "_prev_ctx": previous,
+        "_pipeline_score": score,
         "score": score.to_dict(),
     }
 

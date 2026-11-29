@@ -136,6 +136,8 @@ function parseStageScore(value: unknown) {
     label: text(s.label),
     points: s.points as number,
     maxPoints: s.max_points as number,
+    blocked: s.blocked === true,
+    blockReason: s.block_reason == null ? null : text(s.block_reason),
     detail: text(s.detail),
   };
 }
@@ -146,6 +148,18 @@ function parseScore(value: unknown) {
   return {
     total: s.total as number,
     maxTotal: s.max_total as number,
+    blocked: s.blocked === true,
+    blockReasons: Array.isArray(s.block_reasons)
+      ? (s.block_reasons as unknown[]).map((r) => (typeof r === "string" ? r : String(r)))
+      : [],
+    regimeLabel:
+      typeof s.regime_label === "string"
+        ? (s.regime_label as "bull" | "neutral" | "caution" | "bear")
+        : null,
+    setupType:
+      typeof s.setup_type === "string"
+        ? (s.setup_type as "BREAKOUT" | "PULLBACK" | "NONE")
+        : null,
     stages: list(s.stages).map(parseStageScore),
   };
 }
