@@ -22,7 +22,6 @@ import {
   paperOverview,
   paperPrice,
   queuePaper,
-  stepPaper,
   type PaperKind,
   type PaperMode,
   type PaperOverview,
@@ -254,7 +253,7 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
                         queue={async (key, order) => {
                           const ok = await act(
                             () => queuePaper(account.account.id, key, order, token.trim()),
-                            "Paper order queued. Advance one session to evaluate it.",
+                            "Paper order queued. It will be evaluated automatically.",
                           );
                           return ok;
                         }}
@@ -268,17 +267,9 @@ export function PaperWorkspace({ symbol }: { symbol?: string }) {
                     </div>
                   </SheetContent>
                 </Sheet>
-                <Button
-                  disabled={locked || !!blocked}
-                  onClick={() =>
-                    void act(
-                      () => stepPaper(account.account.id, account.account.cursor, token.trim()),
-                      "Replay advanced by one NSE session.",
-                    )
-                  }
-                >
-                  Advance one session
-                </Button>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-3 py-1 text-xs font-medium text-primary">
+                  Auto-managed
+                </span>
               </div>
             </div>
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">

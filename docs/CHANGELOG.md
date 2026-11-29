@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased] — Automatic paper trading (pipeline-driven, no manual advance)
+
+- `app/sandbox/forward.py`: replaced `materialise_daily_long_signals` + `compute_entry_plans`
+  backtest scan with `candidate_report()` from the new pipeline scoring system.
+  - Regime computed once per batch (`compute_regime()`) and reused across all symbols.
+  - Per symbol: calls `candidate_report(..., include_trade_plans=True, paper_account_id=...)`;
+    skips blocked scores and those below `PAPER_FORWARD_MIN_SCORE` (default 55).
+  - For each matched evaluation with a live trade plan: extracts `stop_paisa` / `target_paisa`
+    from `plan["levels"]` and `units` from `plan["sizing"]`, then submits a market buy
+    `Instruction`. Expired plans and plans with no units are skipped.
+- `app/core/config.py`: new `paper_forward_min_score: int = 55` env var (0–100); controls
+  the pipeline score floor for automatic order submission.
+- Frontend `workspace.tsx`:
+  - Removed "Advance one session" button — advancing is now fully automatic via the daily
+    forward scanner job (no manual click required).
+  - Replaced button with "Auto-managed" badge (primary colour).
+  - Queue-order success message updated to "It will be evaluated automatically."
+
 ## [Unreleased] — Pipeline-stage composite scoring (7-stage, regime-aware, gates)
 
 - New **scoring pipeline** replacing flat 4-stage score:

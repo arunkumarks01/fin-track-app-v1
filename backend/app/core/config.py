@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     paper_forward_enabled: bool = False
     paper_forward_account_id: int | None = None
     paper_forward_cron: str = "50 8 * * tue-sat"  # after daily ingest (8:30) + NSE archive load
+    paper_forward_min_score: int = Field(default=55, ge=0, le=100)
 
     # --- auth ---
     api_auth_token: SecretStr
