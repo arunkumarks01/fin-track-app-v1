@@ -18,6 +18,15 @@ const geist = Geist({ subsets: ["latin"], variable: "--font-sans" });
 export const metadata: Metadata = {
   title: "FinTrack v2",
   description: "Learning-first NSE research and paper-trading platform",
+  icons: { icon: "/icon.svg", apple: "/icon.svg" },
+  appleWebApp: {
+    capable: true,
+    title: "FinTrack",
+    statusBarStyle: "black-translucent",
+  },
+  other: {
+    "mobile-web-app-capable": "yes",
+  },
 };
 
 export default async function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
@@ -29,6 +38,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
     <html lang="en" className={cn("dark font-sans", geist.variable)} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
+        <meta name="theme-color" content="#0a0a0a" />
       </head>
       <body className="antialiased">
         <Providers>
