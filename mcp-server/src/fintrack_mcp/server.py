@@ -22,6 +22,26 @@ _BASE_URL = os.environ.get("FINTRACK_BASE_URL", "http://127.0.0.1:8000")
 _TOKEN = os.environ.get("FINTRACK_API_TOKEN", "")
 _TZ = ZoneInfo("Asia/Kolkata")
 
+# NSE index symbols → F&O underlying symbol used in bhavcopy and option chain.
+_FO_UNDERLYING: dict[str, str] = {
+    "NIFTY 50": "NIFTY",
+    "NIFTY50": "NIFTY",
+    "NIFTY BANK": "BANKNIFTY",
+    "NIFTYBANK": "BANKNIFTY",
+    "BANKNIFTY": "BANKNIFTY",
+    "NIFTY FIN SERVICE": "FINNIFTY",
+    "FINNIFTY": "FINNIFTY",
+    "NIFTY MID SELECT": "MIDCPNIFTY",
+    "NIFTY NEXT 50": "NIFTYNXT50",
+    "INDIA VIX": "INDIAVIX",
+}
+
+
+def _fo_underlying(symbol: str) -> str:
+    """Convert NSE:NIFTY BANK → BANKNIFTY, NSE:RELIANCE → RELIANCE."""
+    ts = symbol.split(":", 1)[-1] if ":" in symbol else symbol
+    return _FO_UNDERLYING.get(ts.upper(), ts.upper())
+
 mcp = MCPServer("FinTrack")
 
 SCHEMA_VERSION = "fintrack-mcp.v1"
@@ -549,14 +569,26 @@ async def get_technical_indicators(
             err = exc.response.json() if exc.response.headers.get("content-type", "").startswith("application/json") else str(exc)
             return _wrap(None, warnings=[f"Indicator fetch failed: {err}"], missing=["indicators"])
 
+    # Check which fields are actually missing vs present in the response.
+    bars = data.get("bars", []) or data.get("rows", [])
+    latest_bar: dict[str, Any] = bars[-1] if bars else {}
     if interval in ("1m", "3m", "5m", "15m", "30m", "1h"):
-        missing.append("vwap — approximate intraday VWAP is available via get_trading_context")
-        missing.append("opening_range — not computed by indicator engine; derive from first 15m bars")
+        if latest_bar.get("vwap") is None and latest_bar.get("vwap_paisa") is None:
+            missing.append("vwap — only available intraday when sufficient bars exist in this session")
+        if latest_bar.get("opening_range_high") is None:
+            missing.append("opening_range — not in indicator engine; derive from first 15m bars manually")
+
+    # Expose data freshness clearly.
+    freshness = data.get("freshness") or {}
+    latest_ts = latest_bar.get("t")
 
     return _wrap(
         {
             "symbol": symbol.upper(),
             "interval": interval,
+            "latest_bar_ts": latest_ts,
+            "latest_bar_ts_note": "Unix seconds UTC — convert to IST for local time",
+            "freshness": freshness,
             **data,
             "note": "EMA periods, RSI period and ATR period are from FinTrack analytics config. Units: paisa for prices, % for RSI.",
             "source": "fintrack_analytics_engine",
@@ -588,9 +620,11 @@ async def get_option_chain(
     sym = underlying.upper()
     async with _client() as http:
         try:
-            params: dict[str, Any] = {"symbol": sym}
+            # Backend expects `underlying` (not `symbol`) — the F&O tradingsymbol.
+            fo_sym = _fo_underlying(sym)
+            params: dict[str, Any] = {"underlying": fo_sym}
             if expiry:
-                params["expiry"] = expiry
+                params["as_of"] = expiry
             resp = await http.get("/api/analytics/options", params=params)
             resp.raise_for_status()
             data = resp.json()
@@ -633,18 +667,21 @@ async def get_futures_data(
     missing = ["intraday_futures_oi", "intraday_futures_price", "rollover_cost", "bid_ask_spread", "live_basis"]
 
     sym = underlying.upper()
-    # Strip exchange prefix to get the trading symbol NSE uses in F&O
-    tradingsymbol = sym.split(":", 1)[-1] if ":" in sym else sym
+    # Map index display names to F&O underlying symbols (e.g. "NIFTY BANK" → "BANKNIFTY")
+    fo_sym = _fo_underlying(sym)
 
     async with _client() as http:
         try:
-            params: dict[str, Any] = {"symbol": tradingsymbol, "instrument_type": "FUT"}
+            params: dict[str, Any] = {"symbol": fo_sym, "instrument_type": "FUT"}
             if expiry:
                 params["expiry"] = expiry
             # F&O bhavcopy endpoint
             resp = await http.get("/api/data/fo-daily", params=params)
             if resp.status_code == 404:
-                warnings.append(f"No futures data found for {sym}. The F&O bhavcopy endpoint may use a different symbol format.")
+                warnings.append(
+                    f"No futures data found for {sym} (queried as F&O symbol '{fo_sym}'). "
+                    "F&O bhavcopy may be stale or this underlying has no traded futures."
+                )
                 missing.append("futures_data")
                 return _wrap(None, warnings=warnings, missing=missing)
             resp.raise_for_status()
@@ -676,21 +713,14 @@ async def get_index_constituents(
     missing = ["vwap_per_constituent", "estimated_index_contribution", "weight_dates_intraday"]
 
     sym = index.upper()
-    async with _client() as http:
-        try:
-            resp = await http.get("/api/data/index-constituents", params={"symbol": sym})
-            if resp.status_code == 404:
-                warnings.append(f"Constituent data not found for {sym}. This feature may not be available yet.")
-                missing.append("constituents")
-                return _wrap(None, warnings=warnings, missing=missing)
-            resp.raise_for_status()
-            data = resp.json()
-        except Exception as exc:
-            warnings.append(f"Constituent data unavailable: {exc}.")
-            missing.append("constituents")
-            return _wrap(None, warnings=warnings, missing=missing)
-
-    return _wrap(data, warnings=warnings, missing=missing)
+    warnings.append(
+        f"Index constituent data is not yet available via API for {sym}. "
+        "NSE publishes constituent weights in index methodology files; this feature is planned "
+        "but not yet exposed by the backend. Per-constituent VWAP and intraday contribution "
+        "are also not available."
+    )
+    missing.extend(["constituents", "constituent_weights", "constituent_vwap"])
+    return _wrap(None, warnings=warnings, missing=missing)
 
 
 @mcp.tool()
@@ -775,33 +805,62 @@ async def scan_market(
         except Exception as exc:
             return _wrap(None, warnings=[f"Scan fetch failed: {exc}"], missing=["scan_results"])
 
-    latest = wrapper.get("latest") or {}
-    matches = latest.get("matches", [])[:limit]
+        latest = wrapper.get("latest") or {}
+        matches = latest.get("matches", [])[:limit]
+
+        # Enrich top matches with trade plans (stop/target/sizing) via candidates endpoint.
+        # Stored scans don't include trade plans; we fetch them on-demand for the top results.
+        plans_cache: dict[str, dict[str, Any]] = {}
+        for m in matches[:10]:  # limit enrichment to avoid too many calls
+            sym = m.get("symbol", "")
+            try:
+                cand_resp = await http.get(
+                    "/api/scoring/candidates",
+                    params={"symbol": sym, "mode": horizon},
+                )
+                if cand_resp.status_code == 200:
+                    plans_cache[sym] = cand_resp.json()
+            except Exception:
+                pass
 
     condensed = []
     for m in matches:
+        sym = m.get("symbol", "")
         score = m.get("score", {})
         evaluations = m.get("evaluations", [])
+
+        # Merge in live trade plans if we fetched them.
+        live_evals: dict[str, dict[str, Any]] = {}
+        if sym in plans_cache:
+            for ev in plans_cache[sym].get("evaluations", []):
+                live_evals[ev.get("id", "")] = ev
+
         strategies = []
         for ev in evaluations:
-            plan = ev.get("trade_plan") or {}
+            ev_id = ev.get("id", "")
+            live = live_evals.get(ev_id, ev)
+            plan = live.get("trade_plan") or {}
             levels = plan.get("levels") or {}
             sizing = plan.get("sizing") or {}
             strategies.append({
-                "strategy": ev.get("strategy_name"),
+                "strategy": ev.get("name"),          # field is "name", not "strategy_name"
+                "direction": ev.get("direction"),
                 "status": ev.get("status"),
                 "stop_paisa": levels.get("stop_paisa"),
                 "target_paisa": levels.get("target_paisa"),
                 "entry_paisa": levels.get("entry_paisa"),
                 "risk_reward": levels.get("risk_reward"),
                 "units": sizing.get("units"),
+                "conviction": live.get("conviction"),
             })
         condensed.append({
-            "symbol": m.get("symbol"),
+            "symbol": sym,
             "kind": m.get("kind"),
             "score": score.get("total"),
             "blocked": score.get("blocked"),
-            "trend_direction": m.get("trend", {}).get("direction") if m.get("trend") else None,
+            "trend_direction": m.get("trend_direction") or (
+                plans_cache.get(sym, {}).get("trend", {}) or {}
+            ).get("direction"),
             "strategies": strategies,
         })
 
@@ -840,6 +899,7 @@ async def get_positions(
         except Exception as exc:
             return _wrap(None, warnings=[f"Paper account unavailable: {exc}"], missing=["positions"])
 
+    account_meta = data.get("account", {})
     positions = data.get("positions", [])
     if symbol:
         positions = [p for p in positions if p.get("symbol") == symbol.upper()]
@@ -847,9 +907,12 @@ async def get_positions(
     return _wrap(
         {
             "account_id": account_id,
-            "paper_mode": data.get("paper_mode"),
+            "account_name": account_meta.get("name"),
+            "paper_mode": account_meta.get("paper_mode"),
             "positions": positions,
             "count": len(positions),
+            "market_value_paisa": data.get("market_value_paisa"),
+            "unrealized_paisa": data.get("unrealized_paisa"),
             "note": "Paper trading simulation only. All positions and P&L are simulated.",
         },
         warnings=["Paper trading simulation — not real execution."],
@@ -913,20 +976,21 @@ async def get_account_summary(account_id: int = 2) -> dict[str, Any]:
         except Exception as exc:
             return _wrap(None, warnings=[f"Paper account unavailable: {exc}"], missing=["account"])
 
+    account_meta = data.get("account", {})
     positions = data.get("positions", [])
-    total_cost = sum(p.get("cost_paisa", 0) for p in positions)
-    total_mark = sum(p.get("quantity", 0) * p.get("mark_paisa", 0) for p in positions)
-    unrealized = total_mark - total_cost
 
     return _wrap(
         {
             "account_id": account_id,
-            "paper_mode": data.get("paper_mode"),
-            "cash_paisa": data.get("cash_paisa"),
-            "realized_paisa": data.get("realized_paisa"),
-            "unrealized_paisa": unrealized,
+            "account_name": account_meta.get("name"),
+            "paper_mode": account_meta.get("paper_mode"),
+            "capital_paisa": account_meta.get("capital_paisa"),
+            "cash_paisa": account_meta.get("cash_paisa"),
+            "realized_paisa": account_meta.get("realized_paisa"),
+            "market_value_paisa": data.get("market_value_paisa"),
+            "equity_paisa": data.get("equity_paisa"),
+            "unrealized_paisa": data.get("unrealized_paisa"),
             "open_positions": len(positions),
-            "position_cost_paisa": total_cost,
             "currency": "INR_paisa",
             "note": "Paper trading simulation. All values are simulated.",
         },
