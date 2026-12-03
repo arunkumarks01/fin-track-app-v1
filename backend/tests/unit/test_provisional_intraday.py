@@ -1,0 +1,184 @@
+"""Guards for the opt-in provisional intraday path and the per-underlying dividend yield.
+
+Two invariants are defended here:
+  1. the forming bar is NEVER read, however the clock falls inside it — storing or
+     analysing a half-built bar is what quarantines minutes permanently elsewhere;
+  2. the scoring path keeps its old inputs, so scans and backtests do not shift.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+import pytest
+
+from app.analytics.chain import _continuous_bps, _rates, _resolve_dividend
+from app.analytics.technical import _last_closed_bar_boundary
+from app.core.tradingdate import MARKET_TZ
+from tests.conftest import build_settings
+
+
+def _ist(hour: int, minute: int, second: int = 0) -> datetime:
+    return datetime(2026, 12, 3, hour, minute, second, tzinfo=MARKET_TZ)
+
+
+# --- invariant 1: the forming bar is never readable ---------------------------------
+
+
+@pytest.mark.parametrize("minutes", [1, 3, 5, 15, 30, 60])
+@pytest.mark.parametrize("second", [0, 1, 30, 59])
+@pytest.mark.parametrize("offset", list(range(0, 60)))
+def test_boundary_never_includes_the_forming_bar(minutes: int, second: int, offset: int) -> None:
+    """For every clock position, the anchor excludes the bar still being built.
+
+    A bar stamped T covers [T, T+minutes). The anchor must be <= the forming bar's own
+    start, so that bar is outside the half-open query and cannot reach the indicators.
+    """
+    now = _ist(10, 0) + timedelta(minutes=offset, seconds=second)
+    anchor = _last_closed_bar_boundary(now, minutes)
+    local = now.astimezone(MARKET_TZ)
+
+    # The start of the bar that `now` falls inside.
+    forming_start = local.replace(second=0, microsecond=0) - timedelta(
+        minutes=local.minute % minutes if minutes > 1 else 0
+    )
+    assert anchor <= forming_start, f"{anchor} would expose the bar forming at {forming_start}"
+    # And the anchor is never in the future.
+    assert anchor <= local
+
+
+@pytest.mark.parametrize("minutes", [1, 5, 15])
+def test_boundary_is_monotonic_in_time(minutes: int) -> None:
+    """Later clocks never expose fewer completed bars — no going backwards mid-session."""
+    seen = [
+        _last_closed_bar_boundary(_ist(9, 15) + timedelta(minutes=i), minutes) for i in range(0, 90)
+    ]
+    assert seen == sorted(seen)
+
+
+def test_boundary_lands_on_the_bar_grid() -> None:
+    """A 5m anchor is always on a 5-minute mark, so it cannot split a bar."""
+    for offset in range(0, 60):
+        anchor = _last_closed_bar_boundary(_ist(11, 0) + timedelta(minutes=offset), 5)
+        assert anchor.minute % 5 == 0
+        assert anchor.second == 0
+        assert anchor.microsecond == 0
+
+
+# --- invariant 2: scoring keeps its old inputs -------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_scoring_default_does_not_resolve_a_dividend() -> None:
+    """option_report's default must not look a yield up.
+
+    The scoring path has always passed dividend_bps=None, which left IV and Greeks
+    unavailable. If resolution were on by default it would start producing Greeks there
+    and move scan scores, so the default must stay opt-out.
+    """
+    settings = build_settings()
+
+    class ExplodingConn:
+        async def fetchrow(self, *_: object, **__: object) -> None:
+            raise AssertionError("the scoring path must not query index_valuation")
+
+    resolved = await _resolve_dividend(
+        ExplodingConn(), "BANKNIFTY", None, _ist(13, 0), settings, resolve=False
+    )
+    assert resolved["bps"] is None
+    assert resolved["reason"] == "dividend_not_supplied"
+    # With no dividend the model is not run at all, even given a rate.
+    assert _rates(606, resolved["bps_continuous"]) is None
+
+
+@pytest.mark.asyncio
+async def test_explicit_dividend_wins_over_any_lookup() -> None:
+    """An explicit override is honoured without consulting stored data."""
+
+    class ExplodingConn:
+        async def fetchrow(self, *_: object, **__: object) -> None:
+            raise AssertionError("an explicit dividend must not trigger a lookup")
+
+    resolved = await _resolve_dividend(
+        ExplodingConn(), "BANKNIFTY", 98, _ist(13, 0), build_settings(), resolve=True
+    )
+    assert resolved["bps"] == 98
+    assert resolved["source"] == "caller_override"
+
+
+def test_both_opt_ins_default_to_off() -> None:
+    """The scanner and backtests rely on these defaults; flipping either shifts results."""
+    import inspect
+
+    from app.analytics.chain import option_report
+    from app.analytics.technical import indicator_report
+
+    assert inspect.signature(indicator_report).parameters["provisional"].default is False
+    assert inspect.signature(option_report).parameters["resolve_dividend"].default is False
+
+
+def test_scoring_does_not_enable_either_opt_in() -> None:
+    """The scoring path must keep calling both with defaults.
+
+    Asserted on the source because the alternative is a full scan fixture; this catches the
+    realistic regression, which is someone later passing provisional=True here to 'fix'
+    stale intraday scans and silently moving every historical comparison.
+    """
+    import inspect
+
+    from app.scoring import reports
+
+    source = inspect.getsource(reports)
+    assert "provisional=" not in source, "scoring must not opt in to provisional indicators"
+    assert "resolve_dividend" not in source, "scoring must not opt in to dividend resolution"
+
+
+def test_calibration_model_key_is_unchanged() -> None:
+    """Pinned: stored calibrations are matched by this key, so a change orphans them.
+
+    Verified equal to the key computed at commit 207db25, before the per-underlying
+    dividend work. analytics_option_dividend_bps is deliberately still a setting for
+    exactly this reason — removing it would alter the key even though the scoring path
+    never resolves a yield.
+    """
+    from app.scoring.calibration import model_key
+
+    assert (
+        model_key(build_settings())
+        == "83c85c5470e7f6df9d62ffc6cfcaa87f6154b2caf62d2abab4c0098ba82519c4"
+    )
+
+
+# --- both inputs required, and the compounding conversion --------------------------
+
+
+@pytest.mark.parametrize(
+    ("rate", "dividend"),
+    [(None, 98), (606, None), (None, None)],
+)
+def test_model_is_withheld_unless_both_inputs_exist(rate: int | None, dividend: int | None) -> None:
+    """A missing rate or dividend leaves IV/Greeks unavailable rather than assumed."""
+    assert _rates(rate, dividend) is None
+
+
+def test_both_inputs_present_runs_the_model() -> None:
+    assert _rates(606, 98) == (0.0606, 0.0098)
+
+
+def test_published_yield_is_converted_to_continuous_compounding() -> None:
+    """Model.discounts() is exp(-q*t), so a published annual yield needs ln(1+q).
+
+    The correction is immaterial for a small yield but real for a large one: NIFTY IT's
+    3.53% is 347 bps continuous, not 353.
+    """
+    assert _continuous_bps(98) == 98  # NIFTY BANK 0.98% — unchanged at bps precision
+    assert _continuous_bps(132) == 131  # NIFTY 50 1.33%
+    assert _continuous_bps(353) == 347  # NIFTY IT 3.53% — a 6 bps correction
+    assert _continuous_bps(0) == 0  # a real published zero stays zero
+
+
+def test_continuous_conversion_is_monotonic_and_never_exceeds_input() -> None:
+    """ln(1+q) < q for q > 0, and order is preserved."""
+    values = [_continuous_bps(b) for b in range(0, 2000, 7)]
+    assert values == sorted(values)
+    assert all(c <= b for c, b in zip(values, range(0, 2000, 7), strict=True))

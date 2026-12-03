@@ -259,6 +259,20 @@ async def _calendar(
     return Calendar(sorted({r["day"] for r in sessions} | opens.keys()), opens, quality, not_traded)
 
 
+def _last_closed_bar_boundary(before: datetime, minutes: int) -> datetime:
+    """The newest instant at which only fully-elapsed `minutes` bars exist.
+
+    A bar stamped T covers [T, T+minutes); it is complete only once T+minutes has passed.
+    Flooring `before` to the bar grid gives the start of the bar now forming, which is
+    exactly the exclusive upper bound on completed bars — so the forming bar is never read.
+    """
+    local = before.astimezone(MARKET_TZ)
+    floored = local.replace(second=0, microsecond=0) - timedelta(
+        minutes=local.minute % minutes if minutes > 1 else 0
+    )
+    return floored
+
+
 async def indicator_report(
     conn: Any,
     symbol: str,
@@ -268,8 +282,18 @@ async def indicator_report(
     settings: Settings,
     *,
     include_scoring_inputs: bool = False,
+    provisional: bool = False,
 ) -> dict[str, Any]:
-    """Use the candle service plus exchange/session quality. No analysis of the unfinished day."""
+    """Use the candle service plus exchange/session quality.
+
+    By default there is no analysis of the unfinished day: the query is clipped to the last
+    finalized session. `provisional` opts in to today's COMPLETED intraday bars for a tracked
+    symbol, and is off by default because the scoring path shares this function — turning it
+    on there would change scan and backtest results.
+
+    Even when opted in, the forming bar is never read: the anchor is pulled back to the last
+    bar boundary that has fully elapsed, so a half-built bar cannot reach the indicators.
+    """
     if interval not in INTERVALS or interval == "W":
         raise CandleRequestError("technical analytics supports 1m, 3m, 5m, 15m, 30m, 1h and D")
     if not 1 <= count <= settings.analytics_max_result_bars:
@@ -281,7 +305,16 @@ async def indicator_report(
     lag = (not minutes) + (local.time() < cutoff)
     final_day = local.date() - timedelta(days=lag)
     close_boundary = canonical_daily_ts(final_day + timedelta(days=1), MARKET_TZ)
-    anchor = min(before, close_boundary)
+    # Provisional applies to intraday intervals only, and only to the tracked watchlist:
+    # those are the symbols the catch-up job keeps current for today.
+    use_provisional = (
+        provisional and minutes is not None and symbol in settings.intraday_catchup_symbols
+    )
+    anchor = (
+        _last_closed_bar_boundary(before, minutes)
+        if use_provisional and minutes is not None
+        else min(before, close_boundary)
+    )
     warmup = max(settings.analytics_warmup_bars, settings.analytics_periods.minimum_history() - 1)
     limit = count + warmup
     source = await candles(conn, symbol, interval, "adjusted", anchor, limit, limit)
@@ -343,5 +376,13 @@ async def indicator_report(
         "intraday_analysis_start": settings.intraday_analysis_start.isoformat()
         if minutes
         else None,
+        # Provisional means the running session is included: these bars are complete, but
+        # the session is not, so the reading can still change as the day develops. The
+        # candle timestamp is reported on its own — a caller must not read a live quote
+        # time as the age of the indicators.
+        "provisional": use_provisional,
+        "basis": "running_session_completed_bars" if use_provisional else "finalized_sessions",
+        "latest_candle_ts": bars[-1].t if bars else None,
+        "completed_bars_through": anchor.astimezone(UTC).isoformat(),
         "rows": rows,
     }

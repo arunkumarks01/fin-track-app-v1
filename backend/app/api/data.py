@@ -157,6 +157,24 @@ async def start_intraday_ingest(request: Request, symbols: str | None = None) ->
     return JSONResponse({"started": True}, status_code=202)
 
 
+@router.post("/ingest/index-valuation")
+async def start_index_valuation(request: Request, sessions: int = 5) -> JSONResponse:
+    """Load NSE's index valuation (P/E, P/B, trailing dividend yield) for recent sessions.
+
+    The dividend yield feeds IV and Greeks per underlying; without it they stay unavailable.
+    """
+    blocked = _guard_start(request)
+    if blocked is not None:
+        return blocked
+    runner = _runner(request)
+    if runner.busy:
+        return JSONResponse(
+            {"started": False, "detail": "an ingestion job is already running"}, status_code=409
+        )
+    state = await runner.index_valuation_ingest(sessions)
+    return JSONResponse(state.to_dict(), status_code=200 if state.status == "ok" else 503)
+
+
 @router.post("/ingest/intraday-catchup")
 async def start_intraday_catchup(request: Request) -> JSONResponse:
     """Pull today's closed 1m bars for INTRADAY_CATCHUP_SYMBOLS (bearer, foreground).

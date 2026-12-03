@@ -7,7 +7,7 @@ import logging
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import asyncpg
@@ -16,6 +16,7 @@ import httpx
 from app.broker.kite.client import KiteAuthError, KiteClient, KiteError, RateLimiter
 from app.core.clock import Clock
 from app.core.config import Settings
+from app.core.tradingdate import MARKET_TZ
 from app.data.adjustment import AnalysisReport, run_adjustment_analysis
 from app.data.extract_daily import RunReport, last_final_daily_session, run_daily_backfill
 from app.data.extract_intraday import (
@@ -25,6 +26,7 @@ from app.data.extract_intraday import (
 )
 from app.data.fo_load import FoReport, run_fo_load
 from app.data.fred import fetch_fred
+from app.data.index_valuation import load_index_valuation
 from app.data.instruments import (
     InstrumentsError,
     build_universe,
@@ -304,6 +306,34 @@ class IngestRunner:
             return out
 
         return await self._run("daily_ingest", work)
+
+    async def index_valuation_ingest(self, sessions: int = 5) -> JobState:
+        """Load NSE's published index valuation (P/E, P/B, trailing dividend yield).
+
+        Newest session first, like the other archive loads. The dividend yield here is the
+        Black-Scholes q input, resolved per underlying.
+        """
+
+        async def work() -> dict[str, Any]:
+            archive = self._nse_client()
+            now = self._clock.now()
+            day = now.astimezone(MARKET_TZ).date()
+            results = []
+            for _ in range(max(1, min(sessions, 30))):
+                while day.weekday() >= 5:
+                    day -= timedelta(days=1)
+                results.append(
+                    await load_index_valuation(
+                        self._pool, archive, self._s.nse_indices_base_url, day, now
+                    )
+                )
+                day -= timedelta(days=1)
+            return {
+                "sessions": results,
+                "loaded": sum(1 for r in results if r["status"] == "ok"),
+            }
+
+        return await self._run("index_valuation_ingest", work)
 
     async def intraday_catchup(self) -> JobState:
         """Today's closed 1m bars for the tracked watchlist, during the session."""
