@@ -13,8 +13,9 @@ Flow per tick:
   4. For each matched evaluation above the min-score threshold: submit a paper
      market buy order using the plan's stop and target.
 
-No trailing stop is attached — the sandbox's _automatic_exits() enforces the
-hard stop and target from day one.
+Trailing stops are attached using PAPER_TRAILING_STOP_BPS (default 5%) and
+PAPER_TRAILING_STOP_PAISA_MIN (₹50 floor).  The sandbox's advance loop
+ratchets each stop upward on every profitable bar.
 """
 
 from __future__ import annotations
@@ -96,6 +97,8 @@ async def _scan_symbol(
                 quantity=units,
                 risk_stop_paisa=stop_paisa,
                 risk_target_paisa=target_paisa,
+                trailing_stop_bps=settings.paper_trailing_stop_bps,
+                trailing_stop_paisa_min=settings.paper_trailing_stop_paisa_min,
             )
         )
 
