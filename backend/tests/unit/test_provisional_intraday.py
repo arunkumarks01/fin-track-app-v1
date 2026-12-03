@@ -8,12 +8,13 @@ Two invariants are defended here:
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
 from app.analytics.chain import _continuous_bps, _rates, _resolve_dividend
-from app.analytics.technical import _last_closed_bar_boundary
+from app.analytics.indicators import Bar
+from app.analytics.technical import Calendar, _last_closed_bar_boundary, segmented_bars
 from app.core.tradingdate import MARKET_TZ
 from tests.conftest import build_settings
 
@@ -109,9 +110,7 @@ async def test_explicit_dividend_wins_over_any_lookup() -> None:
 # --- the in-progress session is recognised only on the provisional path ------------
 
 
-def _calendar_with(day: object, quality: str, in_progress: object = None) -> object:
-    from app.analytics.technical import Calendar
-
+def _calendar_with(day: date, quality: str, in_progress: date | None = None) -> Calendar:
     return Calendar(
         sessions=[day],
         opens={day: int(_ist(9, 15).timestamp())},
@@ -121,9 +120,7 @@ def _calendar_with(day: object, quality: str, in_progress: object = None) -> obj
     )
 
 
-def _five_minute_bars(count: int) -> list[object]:
-    from app.analytics.technical import Bar
-
+def _five_minute_bars(count: int) -> list[Bar]:
     start = int(_ist(9, 15).timestamp())
     return [Bar(start + i * 300, 100, 110, 90, 105, 10) for i in range(count)]
 
@@ -134,8 +131,6 @@ def test_running_session_is_exempt_from_the_full_session_verdict() -> None:
     Without the exemption every provisional row came back intraday_session_short and no
     indicator computed, which is what made the opt-in useless.
     """
-    from app.analytics.technical import segmented_bars
-
     day = _ist(9, 15).date()
     bars = _five_minute_bars(6)
 
@@ -150,8 +145,6 @@ def test_running_session_is_exempt_from_the_full_session_verdict() -> None:
 def test_running_session_still_fails_on_a_gap_in_completed_bars() -> None:
     """The exemption covers the full-session verdict only — completed bars are still
     validated through the cutoff, so a hole mid-session is still caught."""
-    from app.analytics.technical import segmented_bars
-
     day = _ist(9, 15).date()
     bars = _five_minute_bars(6)
     gapped = bars[:2] + bars[4:]  # a missing 5m bar inside the running session
@@ -162,8 +155,6 @@ def test_running_session_still_fails_on_a_gap_in_completed_bars() -> None:
 
 def test_finalized_path_sees_no_running_session() -> None:
     """in_progress defaults to None, so the scanner's calendar is unchanged."""
-    from app.analytics.technical import Calendar
-
     day = _ist(9, 15).date()
     assert Calendar([day], {}, {}, frozenset()).in_progress is None
 
