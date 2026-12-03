@@ -106,8 +106,13 @@ async def get_trading_context(
     warnings: list[str] = []
     missing: list[str] = []
 
+    # Parse the requested timeframes — default to 5m+D so existing callers are unaffected.
+    requested_tfs = [t.strip() for t in timeframes.split(",") if t.strip()] or ["5m", "D"]
+    intraday_tfs = [t for t in requested_tfs if t not in ("D", "W")]
+    is_market_open = _market_status() == "open"
+
     async with _client() as http:
-        # Core market analysis
+        # Core market analysis (structure, volume, signals)
         try:
             analysis_resp = await http.post(
                 "/api/market-analysis/analyze",
@@ -118,6 +123,62 @@ async def get_trading_context(
         except Exception as exc:
             warnings.append(f"Market analysis unavailable: {exc}")
             analysis = {}
+
+        # Live intraday price: use the latest 1m bar when market is open.
+        live_price: dict[str, Any] | None = None
+        if is_market_open and intraday_tfs:
+            try:
+                lp_resp = await http.get(
+                    "/api/data/candles",
+                    params={"symbol": sym, "interval": "1m", "count": 1},
+                )
+                lp_resp.raise_for_status()
+                lp_bars = lp_resp.json().get("bars", [])
+                if lp_bars:
+                    b = lp_bars[-1]
+                    live_price = {
+                        "last_paisa": b.get("c"),
+                        "high_paisa": b.get("h"),
+                        "low_paisa": b.get("l"),
+                        "bar_ts": b.get("t"),
+                        "interval": "1m",
+                        "source": "stored_1m_candle",
+                        "note": "Latest closed 1m bar — up to ~1 min stale. Not a tick price.",
+                    }
+            except Exception:
+                missing.append("live_1m_price")
+
+        # Per-timeframe indicators for every requested interval.
+        tf_indicators: dict[str, Any] = {}
+        for tf in requested_tfs:
+            try:
+                tf_data = await _get(
+                    http,
+                    "/api/analytics/indicators",
+                    symbol=sym,
+                    interval=tf,
+                    count=50,
+                )
+                bars = tf_data.get("bars", [])
+                latest_bar = bars[-1] if bars else {}
+                tf_indicators[tf] = {
+                    "interval": tf,
+                    "bar_count": len(bars),
+                    "latest": {
+                        "ts": latest_bar.get("t"),
+                        "close_paisa": latest_bar.get("c"),
+                        "ema_20_paisa": latest_bar.get("ema_20"),
+                        "ema_50_paisa": latest_bar.get("ema_50"),
+                        "rsi": latest_bar.get("rsi"),
+                        "atr_paisa": latest_bar.get("atr"),
+                        "adx": latest_bar.get("adx"),
+                        "volume": latest_bar.get("v"),
+                    },
+                    "freshness": tf_data.get("freshness"),
+                }
+            except Exception as exc:
+                tf_indicators[tf] = {"interval": tf, "error": str(exc)}
+                missing.append(f"indicators_{tf}")
 
         # Paper positions for this symbol
         try:
@@ -149,7 +210,24 @@ async def get_trading_context(
     summary = analysis.get("summary", {})
     mtf = analysis.get("multi_timeframe", {})
     signals = analysis.get("strategy_signals", {})
-    price = analysis.get("price", {})
+    analysis_price = analysis.get("price", {})
+
+    # Compose the price block: prefer live 1m price if available, else analysis price.
+    price_block: dict[str, Any]
+    if live_price:
+        price_block = live_price
+    else:
+        price_block = {
+            "last_paisa": analysis_price.get("last_paisa"),
+            "basis": analysis_price.get("basis"),
+            "source": "market_analysis_stored_candle",
+            "currency": "INR_paisa",
+        }
+        if is_market_open:
+            warnings.append(
+                "Live 1m price unavailable for this symbol during market hours. "
+                "Shown price is from stored analysis (may be yesterday's close)."
+            )
 
     if horizon == "premarket" and _market_status() != "closed":
         warnings.append("Pre-market horizon requested but market is currently open or in post-close.")
@@ -163,12 +241,10 @@ async def get_trading_context(
             "horizon": horizon,
             "analysis_id": analysis.get("analysis_id"),
             "status": analysis.get("status", "unavailable"),
-            "price": {
-                "last_paisa": price.get("last_paisa"),
-                "basis": price.get("basis"),
-                "currency": "INR_paisa",
-            },
+            "price": price_block,
             "freshness": analysis.get("freshness"),
+            "timeframes_requested": requested_tfs,
+            "per_timeframe": tf_indicators,
             "trend": {
                 "direction": trend.get("direction"),
                 "ema_20_paisa": trend.get("values", {}).get("ema_20_paisa"),
@@ -288,43 +364,98 @@ async def get_market_snapshot(
     Note: Prices come from stored candles (not a live tick feed) and may be up to
     a few minutes stale during market hours.
     """
-    warnings = ["Prices are from stored 1m candles — not a real-time tick feed. Up to 2 min delay during market hours."]
+    warnings: list[str] = []
     missing: list[str] = []
     results: dict[str, Any] = {}
+    is_open = _market_status() == "open"
 
     async with _client() as http:
         for sym in [s.strip().upper() for s in symbols.split(",") if s.strip()]:
             try:
-                # Latest daily candle for reference close
+                # Always fetch prior daily close for reference.
                 daily = await _get(http, "/api/analytics/indicators", symbol=sym, interval="D", count=2)
-                bars = daily.get("bars", [])
-                if bars:
-                    latest = bars[-1]
-                    prev = bars[-2] if len(bars) > 1 else None
-                    results[sym] = {
-                        "symbol": sym,
-                        "last_paisa": latest.get("c"),
-                        "open_paisa": latest.get("o"),
-                        "high_paisa": latest.get("h"),
-                        "low_paisa": latest.get("l"),
-                        "volume": latest.get("v"),
-                        "prev_close_paisa": prev.get("c") if prev else None,
-                        "change_bps": (
-                            round((latest["c"] - prev["c"]) * 10000 // prev["c"])
-                            if prev and prev.get("c")
-                            else None
-                        ),
-                        "bar_ts": latest.get("t"),
-                        "interval": "D",
-                        "source": "stored_kite_adjusted_candles",
-                    }
+                daily_bars = daily.get("bars", [])
+                prev_close = daily_bars[-2].get("c") if len(daily_bars) >= 2 else None
+                daily_latest = daily_bars[-1] if daily_bars else None
+
+                entry: dict[str, Any] = {"symbol": sym}
+
+                # During market hours, fetch the latest closed 1m bar for a live price.
+                if is_open:
+                    try:
+                        intraday = await _get(http, "/api/data/candles", symbol=sym, interval="1m", count=2)
+                        bars_1m = intraday.get("bars", [])
+                        if bars_1m:
+                            b = bars_1m[-1]
+                            entry.update({
+                                "last_paisa": b.get("c"),
+                                "open_paisa": b.get("o"),
+                                "high_paisa": b.get("h"),
+                                "low_paisa": b.get("l"),
+                                "volume": b.get("v"),
+                                "bar_ts": b.get("t"),
+                                "interval": "1m",
+                                "source": "stored_1m_candle",
+                                "prev_close_paisa": prev_close,
+                                "change_vs_prev_close_bps": (
+                                    round((b["c"] - prev_close) * 10000 // prev_close)
+                                    if prev_close and b.get("c")
+                                    else None
+                                ),
+                            })
+                        else:
+                            raise ValueError("no 1m bars")
+                    except Exception:
+                        # 1m failed — fall through to daily below.
+                        warnings.append(
+                            f"{sym}: live 1m bar unavailable during market hours; showing yesterday's close."
+                        )
+                        is_open = False  # treat as closed for this symbol only — reset below
+                        if daily_latest:
+                            entry.update({
+                                "last_paisa": daily_latest.get("c"),
+                                "open_paisa": daily_latest.get("o"),
+                                "high_paisa": daily_latest.get("h"),
+                                "low_paisa": daily_latest.get("l"),
+                                "volume": daily_latest.get("v"),
+                                "bar_ts": daily_latest.get("t"),
+                                "interval": "D",
+                                "source": "stored_daily_candle_fallback",
+                                "prev_close_paisa": prev_close,
+                            })
+                        is_open = _market_status() == "open"  # restore
                 else:
-                    results[sym] = {"symbol": sym, "error": "No candles available"}
-                    missing.append(sym)
+                    if daily_latest:
+                        entry.update({
+                            "last_paisa": daily_latest.get("c"),
+                            "open_paisa": daily_latest.get("o"),
+                            "high_paisa": daily_latest.get("h"),
+                            "low_paisa": daily_latest.get("l"),
+                            "volume": daily_latest.get("v"),
+                            "bar_ts": daily_latest.get("t"),
+                            "interval": "D",
+                            "source": "stored_kite_adjusted_candles",
+                            "prev_close_paisa": prev_close,
+                            "change_bps": (
+                                round((daily_latest["c"] - prev_close) * 10000 // prev_close)
+                                if prev_close and daily_latest.get("c")
+                                else None
+                            ),
+                        })
+                    else:
+                        entry["error"] = "No candles available"
+                        missing.append(sym)
+
+                results[sym] = entry
+
             except Exception as exc:
                 results[sym] = {"symbol": sym, "error": str(exc)}
                 missing.append(sym)
 
+    if is_open:
+        warnings.append("During market hours, prices are from the latest closed 1m bar — up to ~1 min stale. Not a real-time tick feed.")
+    else:
+        warnings.append("Market is closed. Prices are yesterday's official Kite-adjusted close.")
     return _wrap(results, warnings=warnings, missing=missing)
 
 
@@ -494,8 +625,12 @@ async def get_futures_data(
     Returns the most recent available daily record(s) from NSE F&O bhavcopy.
     Rollover analysis and intraday futures prices are not available.
     """
-    warnings: list[str] = []
-    missing = ["intraday_futures_price", "rollover_cost", "bid_ask_spread"]
+    warnings: list[str] = [
+        "Futures data is from NSE's END-OF-DAY F&O bhavcopy only. "
+        "Intraday futures price, intraday OI changes, and live basis are NOT available. "
+        "For intraday futures price use get_market_snapshot with the futures symbol.",
+    ]
+    missing = ["intraday_futures_oi", "intraday_futures_price", "rollover_cost", "bid_ask_spread", "live_basis"]
 
     sym = underlying.upper()
     # Strip exchange prefix to get the trading symbol NSE uses in F&O
