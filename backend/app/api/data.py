@@ -58,6 +58,7 @@ from app.data.reference_report import (
     reference_ledger,
 )
 from app.data.stock import stock_profile
+from app.data.nse_constituents import get_latest_constituents, load_index_constituents
 from app.data.tick_report import latest_chain, ticks_status
 
 router = APIRouter(prefix="/api/data")
@@ -507,3 +508,126 @@ async def get_candles(
     except UnknownSymbol:
         return JSONResponse({"detail": f"{symbol} is not in the universe"}, status_code=404)
     return JSONResponse(body)
+
+
+@router.get("/index-constituents")
+async def get_index_constituents_endpoint(
+    request: Request,
+    symbol: str,
+    date: date | None = None,
+) -> JSONResponse:
+    """Latest constituent list for an NSE index (e.g. NSE:NIFTY BANK)."""
+    async with request.app.state.pool.acquire() as conn:
+        rows = await get_latest_constituents(conn, symbol.upper(), date)
+    if rows is None:
+        return JSONResponse(
+            {"detail": f"No constituent data for {symbol}. Run POST /api/data/ingest/index-constituents first."},
+            status_code=404,
+        )
+    return JSONResponse(
+        {
+            "index_symbol": symbol.upper(),
+            "as_of_date": rows[0]["effective_date"].isoformat() if rows else None,
+            "count": len(rows),
+            "members": [
+                {
+                    **{k: v for k, v in r.items() if k != "effective_date"},
+                    "effective_date": r["effective_date"].isoformat(),
+                }
+                for r in rows
+            ],
+        }
+    )
+
+
+@router.post("/ingest/index-constituents")
+async def ingest_index_constituents(request: Request) -> JSONResponse:
+    """Download and store NSE index constituent lists. Auth-protected."""
+    settings = request.app.state.settings
+    http = request.app.state.http
+    summary = await load_index_constituents(request.app.state.pool, http, settings)
+    ok = all(v.get("status") in ("ok", "not_found_404") for v in summary.values())
+    return JSONResponse({"summary": summary}, status_code=200 if ok else 207)
+
+
+@router.get("/futures-oi")
+async def get_futures_oi(
+    request: Request,
+    underlying: str,
+    interval: str = "1m",
+    limit: int = 100,
+) -> JSONResponse:
+    """Intraday near-month futures OI bars for a tracked underlying (e.g. BANKNIFTY).
+
+    interval: '1m' returns raw 1m rows; '5m', '15m', '30m', '1h' aggregate via windowed SQL.
+    """
+    underlying_up = underlying.upper()
+    _VALID = {"1m", "5m", "15m", "30m", "1h"}
+    if interval not in _VALID:
+        return JSONResponse({"detail": f"interval must be one of {sorted(_VALID)}"}, status_code=422)
+
+    async with request.app.state.pool.acquire() as conn:
+        if interval == "1m":
+            rows = await conn.fetch(
+                """SELECT ts, close_paisa, volume, oi, expiry
+                   FROM app.futures_oi_1m
+                   WHERE underlying = $1
+                   ORDER BY ts DESC LIMIT $2""",
+                underlying_up,
+                min(limit, 1000),
+            )
+            bars = [
+                {
+                    "ts": int(r["ts"].timestamp()),
+                    "close_paisa": r["close_paisa"],
+                    "volume": r["volume"],
+                    "oi": r["oi"],
+                }
+                for r in reversed(rows)
+            ]
+            expiry = rows[0]["expiry"].isoformat() if rows else None
+        else:
+            minutes = {"5m": 5, "15m": 15, "30m": 30, "1h": 60}[interval]
+            rows = await conn.fetch(
+                """SELECT
+                       date_trunc('hour', ts) + INTERVAL '1 minute'
+                           * (EXTRACT(minute FROM ts)::int / $3 * $3) AS window_ts,
+                       (array_agg(close_paisa ORDER BY ts DESC))[1] AS close_paisa,
+                       SUM(volume) AS volume,
+                       (array_agg(oi ORDER BY ts DESC))[1] AS oi,
+                       (array_agg(expiry ORDER BY ts DESC))[1] AS expiry
+                   FROM app.futures_oi_1m
+                   WHERE underlying = $1
+                   GROUP BY 1
+                   ORDER BY 1 DESC
+                   LIMIT $2""",
+                underlying_up,
+                min(limit, 500),
+                minutes,
+            )
+            bars = [
+                {
+                    "ts": int(r["window_ts"].timestamp()),
+                    "close_paisa": r["close_paisa"],
+                    "volume": r["volume"],
+                    "oi": r["oi"],
+                }
+                for r in reversed(rows)
+            ]
+            expiry = rows[0]["expiry"].isoformat() if rows else None
+
+    if not bars:
+        return JSONResponse(
+            {"detail": f"No futures OI data for {underlying_up}. Kite must be connected and the intraday job must have run."},
+            status_code=404,
+        )
+    return JSONResponse(
+        {
+            "underlying": underlying_up,
+            "expiry": expiry,
+            "interval": interval,
+            "count": len(bars),
+            "bars": bars,
+            "note": "close_paisa is futures price. oi is last OI in the interval (snapshot, not cumulative). ts is Unix seconds UTC.",
+        }
+    )

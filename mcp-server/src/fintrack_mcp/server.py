@@ -612,10 +612,11 @@ async def get_option_chain(
         strike_range: Number of strikes above and below ATM to include (default 10).
 
     Note: Option chain data comes from 5-minute NSE snapshots stored by FinTrack.
-    IV and Greeks are Phase 2 (not yet computed). Bid/ask spread is not available.
+    IV and Greeks (delta, gamma, theta, vega, rho) are computed per-contract using
+    Black-Scholes-Merton when a valid two-sided quote exists. Bid/ask spread is not stored.
     """
     warnings: list[str] = []
-    missing = ["iv", "greeks", "bid_ask_spread", "theoretical_price"]
+    missing = ["bid_ask_spread", "theoretical_price"]
 
     sym = underlying.upper()
     async with _client() as http:
@@ -639,8 +640,15 @@ async def get_option_chain(
         except Exception as exc:
             return _wrap(None, warnings=[f"Option chain unavailable: {exc}"], missing=["option_chain"])
 
-    warnings.append("Option chain data comes from 5-minute NSE snapshots. IV and Greeks are Phase 2 — not yet computed.")
+    warnings.append(
+        "IV and Greeks use Black-Scholes-Merton with positive two-sided quote midpoint. "
+        "Rates and dividends are configurable; check the response for pricing_model details."
+    )
     warnings.append("Bid/ask spread is not stored. OI change is vs prior snapshot, not prior day.")
+    warnings.append(
+        "greeks.gamma_per_paisa, greeks.theta_paisa_per_day, greeks.vega_paisa_per_vol_point, "
+        "greeks.rho_paisa_per_rate_point — all in integer-paisa units."
+    )
 
     return _wrap(data, warnings=warnings, missing=missing)
 
@@ -691,10 +699,35 @@ async def get_futures_data(
             missing.append("futures_data")
             return _wrap(None, warnings=warnings, missing=missing)
 
-    warnings.append("Data is from NSE F&O daily bhavcopy — end-of-day, not intraday.")
+    warnings.append("Daily data is from NSE F&O bhavcopy — end-of-day settlement prices and OI.")
     warnings.append("'Long buildup' and 'short covering' labels are inferences from price+OI direction; treat as signals, not confirmations.")
 
-    return _wrap(data, warnings=warnings, missing=missing)
+    # Also fetch intraday OI if available (requires Kite and the futures_oi_intraday job).
+    intraday_oi: dict[str, Any] | None = None
+    async with _client() as http:
+        try:
+            oi_resp = await http.get(
+                "/api/data/futures-oi",
+                params={"underlying": fo_sym, "interval": "5m", "limit": 80},
+            )
+            if oi_resp.status_code == 200:
+                intraday_oi = oi_resp.json()
+                missing[:] = [m for m in missing if m != "intraday_futures_oi"]
+            elif oi_resp.status_code == 404:
+                missing_intraday_msg = (
+                    "intraday_futures_oi — requires Kite connection and "
+                    "futures_oi_intraday job to be running during market hours"
+                )
+                if "intraday_futures_oi" not in missing:
+                    missing.append(missing_intraday_msg)
+        except Exception:
+            pass
+
+    return _wrap(
+        {**data, "intraday_oi": intraday_oi},
+        warnings=warnings,
+        missing=missing,
+    )
 
 
 @mcp.tool()
@@ -713,14 +746,28 @@ async def get_index_constituents(
     missing = ["vwap_per_constituent", "estimated_index_contribution", "weight_dates_intraday"]
 
     sym = index.upper()
+    async with _client() as http:
+        try:
+            resp = await http.get("/api/data/index-constituents", params={"symbol": sym})
+            if resp.status_code == 404:
+                warnings.append(
+                    f"No constituent data loaded for {sym}. "
+                    "POST /api/data/ingest/index-constituents to fetch from NSE."
+                )
+                missing.append("constituents")
+                return _wrap(None, warnings=warnings, missing=missing)
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:
+            warnings.append(f"Constituent data unavailable: {exc}")
+            missing.append("constituents")
+            return _wrap(None, warnings=warnings, missing=missing)
+
     warnings.append(
-        f"Index constituent data is not yet available via API for {sym}. "
-        "NSE publishes constituent weights in index methodology files; this feature is planned "
-        "but not yet exposed by the backend. Per-constituent VWAP and intraday contribution "
-        "are also not available."
+        "Constituent weights are from NSE's published index methodology CSV files. "
+        "Per-constituent VWAP and intraday index contribution are not available."
     )
-    missing.extend(["constituents", "constituent_weights", "constituent_vwap"])
-    return _wrap(None, warnings=warnings, missing=missing)
+    return _wrap(data, warnings=warnings, missing=missing)
 
 
 @mcp.tool()

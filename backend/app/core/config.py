@@ -359,6 +359,13 @@ class Settings(BaseSettings):
     # never reset the listing — they stay counted as missing.
     coverage_listing_gap_sessions: int = Field(default=60, ge=5)
 
+    # --- intraday futures OI capture ---
+    futures_oi_underlyings: list[str] = Field(
+        default=["BANKNIFTY", "NIFTY", "FINNIFTY", "MIDCPNIFTY"],
+        description="F&O underlying names (as used in NSE bhavcopy) to track 1m OI for",
+    )
+    futures_oi_intraday_cron: str = "*/5 9-15 * * tue-sat"
+
     # --- cache ---
     cache_max_entries: int = Field(default=10_000, ge=1)
 
@@ -379,6 +386,7 @@ class Settings(BaseSettings):
         "scoring_swing_morning_cron",
         "scoring_swing_close_cron",
         "scoring_intraday_cron",
+        "futures_oi_intraday_cron",
     )
     @classmethod
     def _valid_cron(cls, value: str) -> str:

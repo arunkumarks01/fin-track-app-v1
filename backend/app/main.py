@@ -202,6 +202,20 @@ def create_app(
                     CronTrigger.from_crontab(cfg.paper_intraday_monitor_cron, timezone=MARKET_TZ),
                     job_id="paper_intraday_monitor",
                 )
+            if kite is not None:
+                from app.data import extract_futures_oi
+
+                async def _futures_oi_job() -> dict[str, Any]:
+                    if sessions.current() is None:
+                        return {"skipped": "kite session expired"}
+                    return await extract_futures_oi.run(pool, kite, cfg, clk)
+
+                register_job(
+                    scheduler,
+                    _futures_oi_job,
+                    CronTrigger.from_crontab(cfg.futures_oi_intraday_cron, timezone=MARKET_TZ),
+                    job_id="futures_oi_intraday",
+                )
             scheduler.start()
             app.state.pool = pool
             app.state.scheduler = scheduler
