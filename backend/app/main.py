@@ -48,6 +48,7 @@ from app.db.policies import apply_storage_policies
 from app.db.pool import create_pool
 from app.db.retention import CLEANUP_JOB_ID, ticks_cleanup_job
 from app.sandbox import forward as forward_scan
+from app.sandbox import intraday_monitor
 from app.scoring.explainer import Explainer
 from app.scoring.news_research import NewsResearch, make_complete, make_text_complete
 from app.scoring.scans import scan_universe
@@ -190,6 +191,16 @@ def create_app(
                     _forward_scan_job,
                     CronTrigger.from_crontab(cfg.paper_forward_cron, timezone=MARKET_TZ),
                     job_id="paper_forward_scan",
+                )
+
+                async def _intraday_monitor_job() -> dict[str, Any]:
+                    return await intraday_monitor.run(pool, _fwd_account, clk.now(), cfg)
+
+                register_job(
+                    scheduler,
+                    _intraday_monitor_job,
+                    CronTrigger.from_crontab(cfg.paper_intraday_monitor_cron, timezone=MARKET_TZ),
+                    job_id="paper_intraday_monitor",
                 )
             scheduler.start()
             app.state.pool = pool

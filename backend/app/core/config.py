@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     paper_forward_min_score: int = Field(default=55, ge=0, le=100)
     paper_trailing_stop_bps: int = Field(default=500, ge=0, le=10_000)  # 500 = 5%
     paper_trailing_stop_paisa_min: int = Field(default=5_000, ge=0, le=10**7)  # ₹50 floor
+    paper_intraday_monitor_cron: str = "*/2 9-15 * * tue-sat"  # every 2 min, market hours
 
     # Strategy-independent analysis; separate from scanner finality and settings.
     analysis_intraday_days: int = Field(default=14, ge=5, le=30)
