@@ -85,9 +85,9 @@ async def _fetch_one(
             underlying,
         )
 
-    since: datetime = last_ts if last_ts is not None else today_open
-    # Exclude the incomplete current bar (candles lag ~30s behind).
-    fetch_to = now - timedelta(seconds=30)
+    # _kite_ts() formats without TZ conversion, so pass IST-aware datetimes.
+    since: datetime = (last_ts if last_ts is not None else today_open).astimezone(MARKET_TZ)
+    fetch_to = (now - timedelta(seconds=30)).astimezone(MARKET_TZ)
 
     if since >= fetch_to:
         return {"status": "up_to_date", "expiry": expiry.isoformat()}

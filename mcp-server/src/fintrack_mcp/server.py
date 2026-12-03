@@ -163,7 +163,7 @@ async def get_trading_context(
                         "bar_ts": b.get("t"),
                         "interval": "1m",
                         "source": "stored_1m_candle",
-                        "note": "Latest closed 1m bar — up to ~1 min stale. Not a tick price.",
+                        "note": "Stored 1m bar — batch-loaded at 16:40 IST; during market hours shows yesterday's close.",
                     }
             except Exception:
                 missing.append("live_1m_price")
@@ -179,11 +179,12 @@ async def get_trading_context(
                     interval=tf,
                     count=50,
                 )
-                bars = tf_data.get("bars", [])
-                latest_bar = bars[-1] if bars else {}
+                # Indicators endpoint returns "rows", not "bars".
+                rows = tf_data.get("rows", [])
+                latest_bar = rows[-1] if rows else {}
                 tf_indicators[tf] = {
                     "interval": tf,
-                    "bar_count": len(bars),
+                    "bar_count": len(rows),
                     "latest": {
                         "ts": latest_bar.get("t"),
                         "close_paisa": latest_bar.get("c"),
@@ -392,79 +393,76 @@ async def get_market_snapshot(
     async with _client() as http:
         for sym in [s.strip().upper() for s in symbols.split(",") if s.strip()]:
             try:
-                # Always fetch prior daily close for reference.
+                # Daily bars: indicators endpoint returns "rows", not "bars".
                 daily = await _get(http, "/api/analytics/indicators", symbol=sym, interval="D", count=2)
-                daily_bars = daily.get("bars", [])
-                prev_close = daily_bars[-2].get("c") if len(daily_bars) >= 2 else None
-                daily_latest = daily_bars[-1] if daily_bars else None
+                daily_rows = daily.get("rows", [])
+                prev_close = daily_rows[-2].get("c") if len(daily_rows) >= 2 else None
+                daily_latest = daily_rows[-1] if daily_rows else None
 
                 entry: dict[str, Any] = {"symbol": sym}
 
-                # During market hours, fetch the latest closed 1m bar for a live price.
-                if is_open:
-                    try:
-                        intraday = await _get(http, "/api/data/candles", symbol=sym, interval="1m", count=2)
-                        bars_1m = intraday.get("bars", [])
-                        if bars_1m:
-                            b = bars_1m[-1]
-                            entry.update({
-                                "last_paisa": b.get("c"),
-                                "open_paisa": b.get("o"),
-                                "high_paisa": b.get("h"),
-                                "low_paisa": b.get("l"),
-                                "volume": b.get("v"),
-                                "bar_ts": b.get("t"),
-                                "interval": "1m",
-                                "source": "stored_1m_candle",
-                                "prev_close_paisa": prev_close,
-                                "change_vs_prev_close_bps": (
-                                    round((b["c"] - prev_close) * 10000 // prev_close)
-                                    if prev_close and b.get("c")
-                                    else None
-                                ),
-                            })
-                        else:
-                            raise ValueError("no 1m bars")
-                    except Exception:
-                        # 1m failed — fall through to daily below.
+                # Try the latest 1m candle first (from /api/data/candles which returns "bars").
+                # Note: 1m bars are batch-loaded at 16:40 IST after market close.
+                # During market hours they may still be from yesterday.
+                bar_used: dict[str, Any] | None = None
+                try:
+                    intraday = await _get(http, "/api/data/candles", symbol=sym, interval="1m", count=2)
+                    bars_1m = intraday.get("bars", [])
+                    if bars_1m:
+                        bar_used = bars_1m[-1]
+                except Exception:
+                    pass
+
+                now_ts = datetime.now(UTC).timestamp()
+
+                if bar_used:
+                    bar_age_s = int(now_ts - (bar_used.get("t") or 0))
+                    stale = bar_age_s > 7200  # stale if older than 2 hours
+                    entry.update({
+                        "last_paisa": bar_used.get("c"),
+                        "open_paisa": bar_used.get("o"),
+                        "high_paisa": bar_used.get("h"),
+                        "low_paisa": bar_used.get("l"),
+                        "volume": bar_used.get("v"),
+                        "bar_ts": bar_used.get("t"),
+                        "data_age_seconds": bar_age_s,
+                        "interval": "1m",
+                        "source": "stored_1m_candle",
+                        "prev_close_paisa": prev_close,
+                        "change_vs_prev_close_bps": (
+                            round((bar_used["c"] - prev_close) * 10000 // prev_close)
+                            if prev_close and bar_used.get("c")
+                            else None
+                        ),
+                    })
+                    if stale and is_open:
                         warnings.append(
-                            f"{sym}: live 1m bar unavailable during market hours; showing yesterday's close."
+                            f"{sym}: 1m candle is {bar_age_s // 3600}h{(bar_age_s % 3600) // 60}m old "
+                            f"(batch-loaded at 16:40 IST after market close — today's bars not yet available). "
+                            f"Showing most recent stored bar."
                         )
-                        is_open = False  # treat as closed for this symbol only — reset below
-                        if daily_latest:
-                            entry.update({
-                                "last_paisa": daily_latest.get("c"),
-                                "open_paisa": daily_latest.get("o"),
-                                "high_paisa": daily_latest.get("h"),
-                                "low_paisa": daily_latest.get("l"),
-                                "volume": daily_latest.get("v"),
-                                "bar_ts": daily_latest.get("t"),
-                                "interval": "D",
-                                "source": "stored_daily_candle_fallback",
-                                "prev_close_paisa": prev_close,
-                            })
-                        is_open = _market_status() == "open"  # restore
+                elif daily_latest:
+                    entry.update({
+                        "last_paisa": daily_latest.get("c"),
+                        "open_paisa": daily_latest.get("o"),
+                        "high_paisa": daily_latest.get("h"),
+                        "low_paisa": daily_latest.get("l"),
+                        "volume": daily_latest.get("v"),
+                        "bar_ts": daily_latest.get("t"),
+                        "interval": "D",
+                        "source": "stored_daily_close",
+                        "prev_close_paisa": prev_close,
+                        "change_bps": (
+                            round((daily_latest["c"] - prev_close) * 10000 // prev_close)
+                            if prev_close and daily_latest.get("c")
+                            else None
+                        ),
+                    })
+                    if is_open:
+                        warnings.append(f"{sym}: no 1m bars available; showing yesterday's daily close.")
                 else:
-                    if daily_latest:
-                        entry.update({
-                            "last_paisa": daily_latest.get("c"),
-                            "open_paisa": daily_latest.get("o"),
-                            "high_paisa": daily_latest.get("h"),
-                            "low_paisa": daily_latest.get("l"),
-                            "volume": daily_latest.get("v"),
-                            "bar_ts": daily_latest.get("t"),
-                            "interval": "D",
-                            "source": "stored_kite_adjusted_candles",
-                            "prev_close_paisa": prev_close,
-                            "change_bps": (
-                                round((daily_latest["c"] - prev_close) * 10000 // prev_close)
-                                if prev_close and daily_latest.get("c")
-                                else None
-                            ),
-                        })
-                    else:
-                        entry["error"] = "No candles available"
-                        missing.append(sym)
+                    entry["error"] = "No candles available"
+                    missing.append(sym)
 
                 results[sym] = entry
 
@@ -473,7 +471,11 @@ async def get_market_snapshot(
                 missing.append(sym)
 
     if is_open:
-        warnings.append("During market hours, prices are from the latest closed 1m bar — up to ~1 min stale. Not a real-time tick feed.")
+        warnings.append(
+            "IMPORTANT: 1m bars are batch-ingested at 16:40 IST after market close. "
+            "During market hours, the most recent stored bar is from yesterday's close. "
+            "Real-time prices are NOT available via this MCP server."
+        )
     else:
         warnings.append("Market is closed. Prices are yesterday's official Kite-adjusted close.")
     return _wrap(results, warnings=warnings, missing=missing)
