@@ -8,6 +8,7 @@ Run: `uv run python -m app` (or `uvicorn app.main:create_app --factory`).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -25,6 +26,7 @@ from app.api.backtest import router as backtest_router
 from app.api.data import router as data_router
 from app.api.health import router as health_router
 from app.api.kite import router as kite_router
+from app.api.market_analysis import router as market_analysis_router
 from app.api.options_payoff import router as options_payoff_router
 from app.api.paper import router as paper_router
 from app.api.portfolio import router as portfolio_router
@@ -206,6 +208,7 @@ def create_app(
             )
             app.state.http = http
             app.state.kite_sessions = sessions
+            app.state.analysis_kite = kite
             app.state.ingest = ingest
             app.state.capture = capture
             app.state.chain = chain
@@ -225,6 +228,7 @@ def create_app(
     app = FastAPI(title="FinTrack v2", version=__version__, lifespan=lifespan)
     app.state.settings = cfg
     app.state.clock = clk
+    app.state.analysis_lock = asyncio.Lock()
     app.add_middleware(BearerAuthMiddleware, token=cfg.api_auth_token)
     for exc_type in DB_UNAVAILABLE:
         app.add_exception_handler(exc_type, _db_unavailable)
@@ -233,6 +237,7 @@ def create_app(
     app.include_router(data_router)
     app.include_router(admin_router)
     app.include_router(analytics_router)
+    app.include_router(market_analysis_router)
     app.include_router(scoring_router)
     app.include_router(paper_router)
     app.include_router(options_payoff_router)

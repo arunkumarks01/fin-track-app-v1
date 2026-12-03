@@ -60,6 +60,10 @@ export interface PortfolioAnalysis {
 }
 
 async function request(path: string, method = "GET", payload?: unknown, token?: string) {
+  const credential = token?.trim();
+  if (method !== "GET" && !credential) {
+    throw new Error("Enter your Admin API token to change portfolios.");
+  }
   const res = await fetch(`/api/portfolio${path}`, {
     method,
     cache: "no-store",
@@ -67,14 +71,19 @@ async function request(path: string, method = "GET", payload?: unknown, token?: 
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
     headers: {
       "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(credential ? { Authorization: `Bearer ${credential}` } : {}),
     },
   });
+  if (res.status === 401) {
+    throw new Error("Admin API token rejected. Check the token and try again.");
+  }
   if (res.status === 204) return {};
   const body: unknown = await res.json().catch(() => null);
   if (!res.ok) {
     const detail = body && typeof body === "object" && "detail" in body ? body.detail : undefined;
-    throw new Error(typeof detail === "string" ? detail : `Portfolio request failed (${res.status}).`);
+    throw new Error(
+      typeof detail === "string" ? detail : `Portfolio request failed (${res.status}).`,
+    );
   }
   return record(body);
 }
@@ -89,7 +98,9 @@ export async function listPortfolios(): Promise<PortfolioSummary[]> {
   }));
 }
 
-export async function getPortfolio(id: number): Promise<{ id: number; name: string; description: string | null; holdings: Holding[] }> {
+export async function getPortfolio(
+  id: number,
+): Promise<{ id: number; name: string; description: string | null; holdings: Holding[] }> {
   const body = await request(`/portfolios/${id}`);
   return {
     id: integer(body.id),
@@ -104,7 +115,11 @@ export async function getPortfolio(id: number): Promise<{ id: number; name: stri
   };
 }
 
-export async function createPortfolio(name: string, description: string | null, token: string): Promise<number> {
+export async function createPortfolio(
+  name: string,
+  description: string | null,
+  token: string,
+): Promise<number> {
   const body = await request("/portfolios", "POST", { name, description }, token);
   return integer(body.id);
 }
@@ -120,11 +135,25 @@ export async function upsertHolding(
   cost_paisa: number,
   token: string,
 ): Promise<void> {
-  await request(`/portfolios/${portfolioId}/holdings`, "PUT", { symbol, quantity, cost_paisa }, token);
+  await request(
+    `/portfolios/${portfolioId}/holdings`,
+    "PUT",
+    { symbol, quantity, cost_paisa },
+    token,
+  );
 }
 
-export async function removeHolding(portfolioId: number, symbol: string, token: string): Promise<void> {
-  await request(`/portfolios/${portfolioId}/holdings/${encodeURIComponent(symbol)}`, "DELETE", undefined, token);
+export async function removeHolding(
+  portfolioId: number,
+  symbol: string,
+  token: string,
+): Promise<void> {
+  await request(
+    `/portfolios/${portfolioId}/holdings/${encodeURIComponent(symbol)}`,
+    "DELETE",
+    undefined,
+    token,
+  );
 }
 
 export async function analysePortfolio(id: number): Promise<PortfolioAnalysis> {
@@ -139,7 +168,9 @@ export async function analysePortfolio(id: number): Promise<PortfolioAnalysis> {
       unrealized_paisa: optionalInt(h.unrealized_paisa),
       unrealized_pct: h.unrealized_pct == null ? null : (h.unrealized_pct as number),
       data_status: text(h.data_status),
-      score: scoreRaw ? { total: integer(scoreRaw.total), blocked: scoreRaw.blocked === true } : null,
+      score: scoreRaw
+        ? { total: integer(scoreRaw.total), blocked: scoreRaw.blocked === true }
+        : null,
       recommendation: text(h.recommendation) as Recommendation,
     };
   });

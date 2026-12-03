@@ -38,6 +38,7 @@ const NAV = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/stocks", label: "Stocks", icon: LineChart },
   { href: "/charts", label: "Charts", icon: CandlestickChart },
+  { href: "/market-analysis", label: "Market analysis", icon: ChartNoAxesCombined },
   { href: "/options", label: "Options", icon: Workflow },
   { href: "/candidates", label: "Candidates", icon: ListFilter },
   { href: "/paper", label: "Paper trading", icon: BookOpen },

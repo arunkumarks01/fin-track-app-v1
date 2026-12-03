@@ -43,7 +43,10 @@ import {
 type SortDir = "asc" | "desc";
 type SortState = { key: string; dir: SortDir };
 
-function useSort(defaultKey: string, defaultDir: SortDir = "asc"): [SortState, (k: string) => void] {
+function useSort(
+  defaultKey: string,
+  defaultDir: SortDir = "asc",
+): [SortState, (k: string) => void] {
   const [sort, setSort] = useState<SortState>({ key: defaultKey, dir: defaultDir });
   const toggle = (k: string) =>
     setSort((prev) => ({ key: k, dir: prev.key === k && prev.dir === "asc" ? "desc" : "asc" }));
@@ -58,7 +61,10 @@ function sorted<T>(
   return [...rows].sort((a, b) => {
     const av = getValue(a, sort.key) ?? "";
     const bv = getValue(b, sort.key) ?? "";
-    const cmp = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
+    const cmp =
+      typeof av === "number" && typeof bv === "number"
+        ? av - bv
+        : String(av).localeCompare(String(bv));
     return sort.dir === "asc" ? cmp : -cmp;
   });
 }
@@ -108,7 +114,9 @@ function RecBadge({ rec }: { rec: Recommendation }) {
     review: "bg-warn/15 text-warn border-warn/30",
   };
   return (
-    <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${cls[rec]}`}>
+    <span
+      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${cls[rec]}`}
+    >
       {REC_LABEL[rec]}
     </span>
   );
@@ -119,7 +127,12 @@ function RecBadge({ rec }: { rec: Recommendation }) {
 function HoldingsTable({ holdings }: { holdings: HoldingAnalysis[] }) {
   const [sort, toggleSort] = useSort("symbol");
 
-  const recOrder: Record<Recommendation, number> = { buy_more: 0, hold: 1, consider_sell: 2, review: 3 };
+  const recOrder: Record<Recommendation, number> = {
+    buy_more: 0,
+    hold: 1,
+    consider_sell: 2,
+    review: 3,
+  };
 
   const display = sorted(holdings, sort, (h, k) => {
     if (k === "symbol") return h.symbol;
@@ -139,50 +152,104 @@ function HoldingsTable({ holdings }: { holdings: HoldingAnalysis[] }) {
         <TableHeader>
           <TableRow>
             <SortHead label="Symbol" sortKey="symbol" sort={sort} onSort={toggleSort} />
-            <SortHead label="Qty" sortKey="quantity" sort={sort} onSort={toggleSort} className="text-right" />
-            <SortHead label="Avg cost" sortKey="cost" sort={sort} onSort={toggleSort} className="text-right" />
-            <SortHead label="Mark" sortKey="mark" sort={sort} onSort={toggleSort} className="text-right" />
-            <SortHead label="Unrealized" sortKey="pnl" sort={sort} onSort={toggleSort} className="text-right" />
-            <SortHead label="%" sortKey="pnl_pct" sort={sort} onSort={toggleSort} className="text-right" />
-            <SortHead label="Score" sortKey="score" sort={sort} onSort={toggleSort} className="text-right" />
+            <SortHead
+              label="Qty"
+              sortKey="quantity"
+              sort={sort}
+              onSort={toggleSort}
+              className="text-right"
+            />
+            <SortHead
+              label="Avg cost"
+              sortKey="cost"
+              sort={sort}
+              onSort={toggleSort}
+              className="text-right"
+            />
+            <SortHead
+              label="Mark"
+              sortKey="mark"
+              sort={sort}
+              onSort={toggleSort}
+              className="text-right"
+            />
+            <SortHead
+              label="Unrealized"
+              sortKey="pnl"
+              sort={sort}
+              onSort={toggleSort}
+              className="text-right"
+            />
+            <SortHead
+              label="%"
+              sortKey="pnl_pct"
+              sort={sort}
+              onSort={toggleSort}
+              className="text-right"
+            />
+            <SortHead
+              label="Score"
+              sortKey="score"
+              sort={sort}
+              onSort={toggleSort}
+              className="text-right"
+            />
             <SortHead label="Recommendation" sortKey="rec" sort={sort} onSort={toggleSort} />
           </TableRow>
         </TableHeader>
         <TableBody>
           {display.map((h) => {
             const pnlPos = h.unrealized_paisa != null && h.unrealized_paisa >= 0;
-            const pnlCls = h.unrealized_paisa == null
-              ? "text-muted-foreground"
-              : pnlPos ? "text-gain" : "text-loss";
+            const pnlCls =
+              h.unrealized_paisa == null
+                ? "text-muted-foreground"
+                : pnlPos
+                  ? "text-gain"
+                  : "text-loss";
             const avgCost = h.quantity > 0 ? Math.round(h.cost_paisa / h.quantity) : null;
             return (
               <TableRow key={h.symbol}>
-                <TableCell className="font-medium tabular-nums">{h.symbol.replace("NSE:", "")}</TableCell>
+                <TableCell className="font-medium tabular-nums">
+                  {h.symbol.replace("NSE:", "")}
+                </TableCell>
                 <TableCell className="text-right tabular-nums">{h.quantity}</TableCell>
                 <TableCell className="text-right tabular-nums">
                   {avgCost != null ? formatRupees(avgCost) : "—"}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {h.mark_paisa != null ? formatRupees(h.mark_paisa) : (
+                  {h.mark_paisa != null ? (
+                    formatRupees(h.mark_paisa)
+                  ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
                 </TableCell>
                 <TableCell className={`text-right tabular-nums ${pnlCls}`}>
                   {h.unrealized_paisa != null ? (
-                    <span>{h.unrealized_paisa >= 0 ? "▲" : "▼"} {formatRupees(Math.abs(h.unrealized_paisa))}</span>
-                  ) : "—"}
+                    <span>
+                      {h.unrealized_paisa >= 0 ? "▲" : "▼"}{" "}
+                      {formatRupees(Math.abs(h.unrealized_paisa))}
+                    </span>
+                  ) : (
+                    "—"
+                  )}
                 </TableCell>
                 <TableCell className={`text-right tabular-nums ${pnlCls}`}>
-                  {h.unrealized_pct != null ? `${h.unrealized_pct >= 0 ? "+" : ""}${h.unrealized_pct.toFixed(2)}%` : "—"}
+                  {h.unrealized_pct != null
+                    ? `${h.unrealized_pct >= 0 ? "+" : ""}${h.unrealized_pct.toFixed(2)}%`
+                    : "—"}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
                   {h.score != null ? (
-                    <span className={h.score.blocked ? "text-muted-foreground" : ""}>{h.score.total}</span>
+                    <span className={h.score.blocked ? "text-muted-foreground" : ""}>
+                      {h.score.total}
+                    </span>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
                 </TableCell>
-                <TableCell><RecBadge rec={h.recommendation} /></TableCell>
+                <TableCell>
+                  <RecBadge rec={h.recommendation} />
+                </TableCell>
               </TableRow>
             );
           })}
@@ -194,7 +261,15 @@ function HoldingsTable({ holdings }: { holdings: HoldingAnalysis[] }) {
 
 // ─── add holding form ───────────────────────────────────────────────────────────
 
-function AddHoldingForm({ portfolioId, token, onDone }: { portfolioId: number; token: string; onDone: () => void }) {
+function AddHoldingForm({
+  portfolioId,
+  token,
+  onDone,
+}: {
+  portfolioId: number;
+  token: string;
+  onDone: () => void;
+}) {
   const client = useQueryClient();
   const [symbol, setSymbol] = useState("");
   const [qty, setQty] = useState("");
@@ -205,8 +280,11 @@ function AddHoldingForm({ portfolioId, token, onDone }: { portfolioId: number; t
     mutationFn: () => {
       const q = parseInt(qty, 10);
       const c = Math.round(parseFloat(cost) * 100);
-      if (!symbol.trim() || isNaN(q) || q <= 0 || isNaN(c) || c <= 0) throw new Error("Enter symbol, quantity and cost per share in ₹.");
-      const sym = symbol.toUpperCase().includes(":") ? symbol.toUpperCase() : `NSE:${symbol.toUpperCase()}`;
+      if (!symbol.trim() || isNaN(q) || q <= 0 || isNaN(c) || c <= 0)
+        throw new Error("Enter symbol, quantity and cost per share in ₹.");
+      const sym = symbol.toUpperCase().includes(":")
+        ? symbol.toUpperCase()
+        : `NSE:${symbol.toUpperCase()}`;
       return upsertHolding(portfolioId, sym, q, q * c, token);
     },
     onSuccess: () => {
@@ -222,23 +300,45 @@ function AddHoldingForm({ portfolioId, token, onDone }: { portfolioId: number; t
       <div className="grid grid-cols-3 gap-3">
         <div className="space-y-1">
           <label className="text-xs text-muted-foreground">Symbol (e.g. RELIANCE)</label>
-          <Input value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="RELIANCE" className="h-8 text-sm" />
+          <Input
+            value={symbol}
+            onChange={(e) => setSymbol(e.target.value)}
+            placeholder="RELIANCE"
+            className="h-8 text-sm"
+          />
         </div>
         <div className="space-y-1">
           <label className="text-xs text-muted-foreground">Quantity</label>
-          <Input value={qty} onChange={(e) => setQty(e.target.value)} placeholder="10" type="number" min="1" className="h-8 text-sm" />
+          <Input
+            value={qty}
+            onChange={(e) => setQty(e.target.value)}
+            placeholder="10"
+            type="number"
+            min="1"
+            className="h-8 text-sm"
+          />
         </div>
         <div className="space-y-1">
           <label className="text-xs text-muted-foreground">Avg buy price (₹)</label>
-          <Input value={cost} onChange={(e) => setCost(e.target.value)} placeholder="2500.00" type="number" min="0.01" step="0.01" className="h-8 text-sm" />
+          <Input
+            value={cost}
+            onChange={(e) => setCost(e.target.value)}
+            placeholder="2500.00"
+            type="number"
+            min="0.01"
+            step="0.01"
+            className="h-8 text-sm"
+          />
         </div>
       </div>
       {err && <p className="text-xs text-loss">{err}</p>}
       <div className="flex gap-2">
-        <Button size="sm" onClick={() => mut.mutate()} disabled={mut.isPending}>
+        <Button size="sm" onClick={() => mut.mutate()} disabled={mut.isPending || !token}>
           {mut.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : "Save"}
         </Button>
-        <Button size="sm" variant="ghost" onClick={onDone}>Cancel</Button>
+        <Button size="sm" variant="ghost" onClick={onDone}>
+          Cancel
+        </Button>
       </div>
     </div>
   );
@@ -253,7 +353,10 @@ function PortfolioDetail({ id, token }: { id: number; token: string }) {
   const [analysing, setAnalysing] = useState(false);
   const [analysisErr, setAnalysisErr] = useState<string | null>(null);
 
-  const pq = useQuery({ queryKey: ["portfolio", id], queryFn: () => analysePortfolio(id).catch(() => null) });
+  const pq = useQuery({
+    queryKey: ["portfolio", id],
+    queryFn: () => analysePortfolio(id).catch(() => null),
+  });
 
   const removeMut = useMutation({
     mutationFn: (symbol: string) => removeHolding(id, symbol, token),
@@ -273,9 +376,14 @@ function PortfolioDetail({ id, token }: { id: number; token: string }) {
     }
   };
 
-  if (pq.isLoading) return <div className="flex items-center gap-2 text-sm text-muted-foreground p-6"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</div>;
+  if (pq.isLoading)
+    return (
+      <div className="flex items-center gap-2 text-sm text-muted-foreground p-6">
+        <Loader2 className="h-4 w-4 animate-spin" /> Loading…
+      </div>
+    );
 
-  const data = analysis ?? (pq.data ?? null);
+  const data = analysis ?? pq.data ?? null;
 
   return (
     <div className="p-6 space-y-5 max-w-5xl">
@@ -285,9 +393,11 @@ function PortfolioDetail({ id, token }: { id: number; token: string }) {
           <Stat label="Total cost" value={formatRupees(data.total_cost_paisa)} />
           <Stat
             label="Unrealized P&L"
-            value={data.total_unrealized_paisa >= 0
-              ? `▲ ${formatRupees(data.total_unrealized_paisa)}`
-              : `▼ ${formatRupees(Math.abs(data.total_unrealized_paisa))}`}
+            value={
+              data.total_unrealized_paisa >= 0
+                ? `▲ ${formatRupees(data.total_unrealized_paisa)}`
+                : `▼ ${formatRupees(Math.abs(data.total_unrealized_paisa))}`
+            }
             tone={data.total_unrealized_paisa >= 0 ? "gain" : "loss"}
           />
           <Stat label="Holdings" value={String(data.holdings.length)} />
@@ -297,10 +407,19 @@ function PortfolioDetail({ id, token }: { id: number; token: string }) {
       {/* Actions */}
       <div className="flex gap-2 flex-wrap">
         <Button size="sm" variant="outline" onClick={runAnalysis} disabled={analysing}>
-          {analysing ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1 h-3 w-3" />}
+          {analysing ? (
+            <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+          ) : (
+            <RefreshCw className="mr-1 h-3 w-3" />
+          )}
           {analysis ? "Re-analyse" : "Run analysis"}
         </Button>
-        <Button size="sm" variant="outline" onClick={() => setShowAddHolding(true)}>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => setShowAddHolding(true)}
+          disabled={!token}
+        >
           <Plus className="mr-1 h-3 w-3" /> Add holding
         </Button>
       </div>
@@ -308,7 +427,14 @@ function PortfolioDetail({ id, token }: { id: number; token: string }) {
       {analysisErr && <p className="text-sm text-loss">{analysisErr}</p>}
 
       {showAddHolding && (
-        <AddHoldingForm portfolioId={id} token={token} onDone={() => { setShowAddHolding(false); setAnalysis(null); }} />
+        <AddHoldingForm
+          portfolioId={id}
+          token={token}
+          onDone={() => {
+            setShowAddHolding(false);
+            setAnalysis(null);
+          }}
+        />
       )}
 
       {/* Holdings table */}
@@ -316,7 +442,9 @@ function PortfolioDetail({ id, token }: { id: number; token: string }) {
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <p className="text-xs text-muted-foreground">
-              {analysis ? "Scores and recommendations are from the latest pipeline analysis." : "Run analysis to see scores and recommendations."}
+              {analysis
+                ? "Scores and recommendations are from the latest pipeline analysis."
+                : "Run analysis to see scores and recommendations."}
             </p>
             {analysis && <p className="text-xs text-muted-foreground">Sort by any column ↑↓</p>}
           </div>
@@ -326,6 +454,12 @@ function PortfolioDetail({ id, token }: { id: number; token: string }) {
         <p className="text-sm text-muted-foreground">No holdings yet. Add some to get started.</p>
       ) : null}
 
+      {removeMut.error && (
+        <p role="alert" className="text-sm text-loss">
+          {removeMut.error.message}
+        </p>
+      )}
+
       {/* Remove individual holdings */}
       {data && data.holdings.length > 0 && (
         <div className="space-y-1">
@@ -334,6 +468,7 @@ function PortfolioDetail({ id, token }: { id: number; token: string }) {
             {data.holdings.map((h) => (
               <button
                 key={h.symbol}
+                disabled={!token || removeMut.isPending}
                 onClick={() => removeMut.mutate(h.symbol)}
                 className="inline-flex items-center gap-1 text-xs rounded-full border px-2 py-0.5 text-muted-foreground hover:text-loss hover:border-loss/30 transition-colors"
               >
@@ -383,19 +518,31 @@ function NewPortfolioForm({ token, onDone }: { token: string; onDone: (id: numbe
       <div className="space-y-2">
         <div className="space-y-1">
           <label className="text-xs text-muted-foreground">Name</label>
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="My portfolio" className="h-8 text-sm" />
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="My portfolio"
+            className="h-8 text-sm"
+          />
         </div>
         <div className="space-y-1">
           <label className="text-xs text-muted-foreground">Description (optional)</label>
-          <Input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="e.g. Friend's long-term holdings" className="h-8 text-sm" />
+          <Input
+            value={desc}
+            onChange={(e) => setDesc(e.target.value)}
+            placeholder="e.g. Friend's long-term holdings"
+            className="h-8 text-sm"
+          />
         </div>
       </div>
       {err && <p className="text-xs text-loss">{err}</p>}
       <div className="flex gap-2">
-        <Button size="sm" onClick={() => mut.mutate()} disabled={mut.isPending}>
+        <Button size="sm" onClick={() => mut.mutate()} disabled={mut.isPending || !token}>
           {mut.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : "Create"}
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => onDone(-1)}>Cancel</Button>
+        <Button size="sm" variant="ghost" onClick={() => onDone(-1)}>
+          Cancel
+        </Button>
       </div>
     </div>
   );
@@ -408,7 +555,8 @@ export default function PortfoliosPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [showNew, setShowNew] = useState(false);
 
-  const token = typeof window !== "undefined" ? localStorage.getItem("admin_token") ?? "" : "";
+  const [tokenInput, setTokenInput] = useState("");
+  const token = tokenInput.trim();
 
   const listing = useQuery<PortfolioSummary[]>({
     queryKey: ["portfolios"],
@@ -427,71 +575,121 @@ export default function PortfoliosPage() {
   const portfolios = listing.data ?? [];
 
   return (
-    <div className="flex h-full">
-      {/* Sidebar */}
-      <aside className="w-64 shrink-0 border-r flex flex-col">
-        <div className="p-4 border-b flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <BriefcaseBusiness className="h-4 w-4 text-muted-foreground" />
-            <span className="text-sm font-medium">Portfolios</span>
-          </div>
-          <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setShowNew(true)}>
-            <Plus className="h-4 w-4" />
+    <div className="flex h-full flex-col">
+      <div className="flex flex-wrap items-end gap-3 border-b p-4">
+        <label className="space-y-1 text-sm">
+          <span>Admin API token</span>
+          <Input
+            type="password"
+            autoComplete="off"
+            placeholder="Required to change portfolios"
+            value={tokenInput}
+            onChange={(e) => setTokenInput(e.target.value)}
+          />
+        </label>
+        {tokenInput && (
+          <Button variant="ghost" size="sm" onClick={() => setTokenInput("")}>
+            Clear
           </Button>
-        </div>
-        <div className="flex-1 overflow-y-auto">
-          {listing.isLoading && (
-            <div className="p-4 text-xs text-muted-foreground flex gap-1"><Loader2 className="h-3 w-3 animate-spin" /> Loading…</div>
-          )}
-          {listing.error && (
-            <p className="p-4 text-xs text-loss">Could not load portfolios.</p>
-          )}
-          {portfolios.map((p) => (
-            <button
-              key={p.id}
-              onClick={() => setSelectedId(p.id)}
-              className={`w-full text-left px-4 py-3 border-b text-sm hover:bg-muted/40 transition-colors group ${selectedId === p.id ? "bg-muted/60 font-medium" : ""}`}
+        )}
+        <p className="text-xs text-muted-foreground">
+          Use your configured API_AUTH_TOKEN to create portfolios and edit holdings. Kept only on
+          this page.
+        </p>
+      </div>
+      {deleteMut.error && (
+        <p role="alert" className="p-4 text-sm text-loss">
+          {deleteMut.error.message}
+        </p>
+      )}
+      <div className="flex min-h-0 flex-1">
+        {/* Sidebar */}
+        <aside className="w-64 shrink-0 border-r flex flex-col">
+          <div className="p-4 border-b flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <BriefcaseBusiness className="h-4 w-4 text-muted-foreground" />
+              <span className="text-sm font-medium">Portfolios</span>
+            </div>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-7 w-7"
+              onClick={() => setShowNew(true)}
+              aria-label="New portfolio"
             >
-              <div className="flex items-center justify-between">
-                <span className="truncate">{p.name}</span>
-                <button
-                  onClick={(e) => { e.stopPropagation(); deleteMut.mutate(p.id); }}
-                  className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-loss transition-opacity"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
+              <Plus className="h-4 w-4" />
+            </Button>
+          </div>
+          <div className="flex-1 overflow-y-auto">
+            {listing.isLoading && (
+              <div className="p-4 text-xs text-muted-foreground flex gap-1">
+                <Loader2 className="h-3 w-3 animate-spin" /> Loading…
               </div>
-              <div className="flex items-center gap-2 mt-0.5">
-                <Badge variant="outline" className="text-[10px] px-1 py-0">{p.holding_count} stock{p.holding_count !== 1 ? "s" : ""}</Badge>
-                {p.description && <span className="text-[11px] text-muted-foreground truncate">{p.description}</span>}
-              </div>
-            </button>
-          ))}
-          {!listing.isLoading && portfolios.length === 0 && (
-            <p className="p-4 text-xs text-muted-foreground">No portfolios yet. Click + to create one.</p>
+            )}
+            {listing.error && <p className="p-4 text-xs text-loss">Could not load portfolios.</p>}
+            {portfolios.map((p) => (
+              <button
+                key={p.id}
+                onClick={() => setSelectedId(p.id)}
+                className={`w-full text-left px-4 py-3 border-b text-sm hover:bg-muted/40 transition-colors group ${selectedId === p.id ? "bg-muted/60 font-medium" : ""}`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="truncate">{p.name}</span>
+                  <button
+                    disabled={!token || deleteMut.isPending}
+                    aria-label={`Delete ${p.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      deleteMut.mutate(p.id);
+                    }}
+                    className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-loss transition-opacity"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+                <div className="flex items-center gap-2 mt-0.5">
+                  <Badge variant="outline" className="text-[10px] px-1 py-0">
+                    {p.holding_count} stock{p.holding_count !== 1 ? "s" : ""}
+                  </Badge>
+                  {p.description && (
+                    <span className="text-[11px] text-muted-foreground truncate">
+                      {p.description}
+                    </span>
+                  )}
+                </div>
+              </button>
+            ))}
+            {!listing.isLoading && portfolios.length === 0 && (
+              <p className="p-4 text-xs text-muted-foreground">
+                No portfolios yet. Click + to create one.
+              </p>
+            )}
+          </div>
+        </aside>
+
+        {/* Main area */}
+        <div className="flex-1 overflow-y-auto">
+          {showNew && (
+            <div className="p-6 max-w-md">
+              <NewPortfolioForm
+                token={token}
+                onDone={(id) => {
+                  setShowNew(false);
+                  if (id > 0) setSelectedId(id);
+                }}
+              />
+            </div>
+          )}
+          {!showNew && selectedId == null && (
+            <div className="flex flex-col items-center justify-center h-full gap-3 text-muted-foreground">
+              <BriefcaseBusiness className="h-10 w-10 opacity-30" />
+              <p className="text-sm">Select a portfolio or create a new one.</p>
+            </div>
+          )}
+          {!showNew && selectedId != null && (
+            <PortfolioDetail key={selectedId} id={selectedId} token={token} />
           )}
         </div>
-      </aside>
-
-      {/* Main area */}
-      <div className="flex-1 overflow-y-auto">
-        {showNew && (
-          <div className="p-6 max-w-md">
-            <NewPortfolioForm
-              token={token}
-              onDone={(id) => { setShowNew(false); if (id > 0) setSelectedId(id); }}
-            />
-          </div>
-        )}
-        {!showNew && selectedId == null && (
-          <div className="flex flex-col items-center justify-center h-full gap-3 text-muted-foreground">
-            <BriefcaseBusiness className="h-10 w-10 opacity-30" />
-            <p className="text-sm">Select a portfolio or create a new one.</p>
-          </div>
-        )}
-        {!showNew && selectedId != null && (
-          <PortfolioDetail key={selectedId} id={selectedId} token={token} />
-        )}
       </div>
     </div>
   );

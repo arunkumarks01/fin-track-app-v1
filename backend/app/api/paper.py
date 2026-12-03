@@ -179,9 +179,7 @@ async def journal_upsert(
         raise HTTPException(422, detail="Provide thesis or review")
     async with request.app.state.pool.acquire() as conn:
         # Verify account exists
-        exists = await conn.fetchval(
-            "SELECT id FROM app.paper_accounts WHERE id = $1", account_id
-        )
+        exists = await conn.fetchval("SELECT id FROM app.paper_accounts WHERE id = $1", account_id)
         if not exists:
             raise HTTPException(404, detail="Paper account not found")
 

@@ -71,6 +71,16 @@ class Settings(BaseSettings):
     paper_forward_cron: str = "50 8 * * tue-sat"  # after daily ingest (8:30) + NSE archive load
     paper_forward_min_score: int = Field(default=55, ge=0, le=100)
 
+    # Strategy-independent analysis; separate from scanner finality and settings.
+    analysis_intraday_days: int = Field(default=14, ge=5, le=30)
+    analysis_daily_days: int = Field(default=2000, ge=400, le=5000)
+    analysis_chart_bars: int = Field(default=120, ge=20, le=500)
+    analysis_stale_seconds: int = Field(default=180, ge=30, le=3600)
+    analysis_source_cache_seconds: int = Field(default=60, ge=10, le=300)
+    analysis_refresh_seconds: int = Field(default=60, ge=30, le=300)
+    analysis_timeout_seconds: int = Field(default=45, ge=10, le=120)
+    analysis_observation_retention_days: int = Field(default=30, ge=14, le=90)
+
     # --- auth ---
     api_auth_token: SecretStr
 

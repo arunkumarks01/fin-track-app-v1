@@ -153,7 +153,8 @@ async def test_candidates_show_real_rule_evidence_and_pin_custom_revisions(
         assert (await scan_universe(pool, settings, now, "swing"))["inserted"] >= 1
         assert (await scan_universe(pool, settings, now, "swing"))["skipped"]
         scan = (await client.get("/api/scoring/scans")).json()["latest"]
-        assert scan["symbols_evaluated"] == 1
+        # Both the stock and active benchmark index are part of the scan universe.
+        assert scan["symbols_evaluated"] == 2
         assert all(item["evaluations"] for item in scan["matches"])
         assert (await client.get("/api/scoring/scans")).json()["history"] == [scan]
         overview = (await client.get("/api/admin/overview")).json()

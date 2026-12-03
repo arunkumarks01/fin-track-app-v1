@@ -1,5 +1,45 @@
 # Changelog
 
+## [Unreleased] — Market analysis Phase 2, initial capabilities
+
+- Removed the historical-date selector from the current-analysis page; existing snapshots and backtesting remain available.
+- Added selected-mode and higher-timeframe trend comparison, conflict identification, two-bar-confirmed swing levels and latest closed-candle breakouts/breakdowns. The chart displays available levels and approximate session VWAP. Index volume and incomplete sessions are excluded from VWAP.
+- Added rule-based retests, failed breaks, ten-candle consolidation, same-time volume comparison using at least three comparable complete sessions, and the five existing backtest daily signal definitions. Relative-strength signals remain unavailable pending a verified benchmark. These observations do not submit orders.
+- Added causal swing, missing-candle and no-index-volume regression checks. Validated the deployed API against Bank Nifty, HDFC Bank and cash-only 20MICRONS, and checked the interface in a browser. Live in-market refresh remains to be verified.
+- Phase 2 remains partial: RSI divergence, volume divergence and other advanced observations described in the roadmap remain outstanding.
+
+## [Unreleased] — VPS job review, 2026-12-03 before market open
+
+- Scheduler and services active. Latest stored 2 December intraday scan evaluated zero symbols; its 16:00 schedule precedes the 16:40 finalized minute ingestion, which is consistent with the scan's same-day-data requirement. The 00:25 IST 3 December manual swing scan produced 22 matches from 222 evaluated symbols; scheduled swing runs after the serialization fix remain unverified.
+- Per-instrument session classifications show 222 of 224 active instruments complete for 2 December; ACUTAAS and APARINDS are marked short. The stock norm is 360 minutes in the existing calendar model, while index benchmarks normally have 375.
+- Kite login failures interrupted daily ingest, ticks and option snapshots on 1 December; later data and connectivity recovered. The auto paper account is empty after the requested reset, and its next scheduled job is 08:50; the requested trailing-stop automation is not wired. A successful scheduler callback alone does not establish successful paper processing.
+
+## [Unreleased] — Universal market analysis, Phase 1
+
+- Added strategy-independent, versioned analysis reports and dated database snapshots, with a summary, candle-based indicators and EMA chart overlays. The interface supports manual analysis and optional 60-second refresh during regular market hours.
+- Added instrument lookup for indices and cash equities, historical as-of analysis, data-quality limitations and separate provisional market observations. Future capabilities are explicitly marked as unavailable.
+- Deployed to the VPS on 2026-12-03. Historical production checks returned saved, reproducible reports for Bank Nifty and HDFC Bank; a cash-only instrument was recognized and honestly reported unavailable history. Live refresh remains to be verified with a valid Kite login during market hours.
+- Validation: 676 non-database backend tests, database integration tests, 123 frontend tests, backend lint/type checks, frontend lint/type checks, production build and desktop/mobile browser demonstration.
+
+## [Unreleased] — User-requested fresh paper ledger
+
+- On 2026-12-03, backed up both paper accounts and their related ledger tables on the VPS before clearing 55 orders, 55 fills, 50 positions and 95 historical marks. Trade journals, multi-leg groups and approval tables were empty and are clear. Preserved accounts, settings, market data, portfolios and backtest results.
+- Restored each account cash to its original capital, zeroed realized P&L, and cleared the replay cursor. Set the baseline to 2026-12-03 so the first fresh automatic decision run is 2026-12-04 IST, using the prior finalized session rather than replaying the old ledger.
+- Receipt: `docs/data/paper_reset_20261203.json`. Server backup: `/opt/fintrack-v2/releases/paper-reset-20261203/ledger-before-restorable.sql`. Backend restarted and health/account APIs verified. Automatic trailing-stop wiring remains outstanding.
+
+## [Unreleased] — Restore scheduled candidate scans
+
+- Strip internal candidate-report fields before persisting scan JSON. The pipeline's internal `PipelineScore` object previously caused matched scans to fail during serialization, leaving the last saved candidates visible.
+- Add a regression test that reproduces the production error with a real `PipelineScore`, then verifies that the public score breakdown and matched strategy evidence are saved without internal fields.
+- Validated with Ruff, strict mypy (222 files), and 668 non-database backend tests. Deployed the scan module to the active VPS backend on 2026-12-03; retained the prior file in `/opt/fintrack-v2/releases/candidate-scan-fix-20261203/scans.py.before`. A current-time swing scan at 00:25 IST persisted and returned through the Candidates API: 222 instruments evaluated, 22 matching instruments / 26 matched strategy evaluations, zero unavailable instruments. Source daily candles dated 2026-12-01, consistent with next-morning finality at this run time.
+
+## [Unreleased] — Portfolio authentication fix
+
+- Add an in-memory Admin API token field to Portfolios, replacing the unused local-storage lookup. Disable portfolio and holding mutations until a token is entered, and surface deletion errors.
+- Reject empty portfolio mutation credentials before sending requests, trim tokens, and explain rejected credentials on HTTP 401.
+- Verify mutation authorization headers and missing/rejected-token behavior with frontend regression tests.
+- Deployed 2026-12-02 to VPS release `/opt/fintrack-v2/releases/portfolio-auth-20261202/frontend`; production build passed, frontend service active, portfolio page/token field and portfolio list API returned HTTP 200. Previous release retained for rollback. Removed a duplicate `src/workspace.tsx` from the new release source tree after confirming it matched `src/app/candidates/workspace.tsx`; the duplicate blocked production type checking.
+
 ## [Unreleased] — Phase 6 parity gate + Portfolio advisor
 
 - **Phase 6 parity gate closed.** `tests/unit/test_backtest_replay.py::test_phase6_parity_backtest_and_paper_share_same_fee_model`:

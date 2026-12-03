@@ -91,9 +91,10 @@ async def scan_universe(
         qualified = [e for e in evaluated["evaluations"] if e["status"] == "matched"]
         if qualified:
             # score already computed inside candidate_report (news=None); strip internal keys.
-            evaluated.pop("_ctx", None)
-            evaluated.pop("_prev_ctx", None)
-            matches.append({**evaluated, "evaluations": qualified})
+            public_report = {
+                key: value for key, value in evaluated.items() if not key.startswith("_")
+            }
+            matches.append({**public_report, "evaluations": qualified})
 
     # Sort by pipeline score descending (blocked candidates sort to bottom)
     matches.sort(

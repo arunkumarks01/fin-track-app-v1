@@ -1,0 +1,64 @@
+{
+  "reset_at_utc": "2026-12-02 18:59:29.166284+00:00",
+  "first_decision_date_ist": "2026-12-04",
+  "baseline_date": "2026-12-03",
+  "before": {
+    "telegram_approvals": 0,
+    "paper_fills": 55,
+    "paper_marks": 95,
+    "paper_positions": 50,
+    "paper_journal": 0,
+    "paper_orders": 55,
+    "paper_strategies": 0
+  },
+  "after": {
+    "telegram_approvals": 0,
+    "paper_fills": 0,
+    "paper_marks": 0,
+    "paper_positions": 0,
+    "paper_journal": 0,
+    "paper_orders": 0,
+    "paper_strategies": 0
+  },
+  "accounts_before": [
+    {
+      "id": 1,
+      "name": "Paper practice",
+      "start_day": "2026-11-20",
+      "cursor_day": "2026-11-20",
+      "capital_paisa": 1000000000,
+      "cash_paisa": 1000000000,
+      "realized_paisa": 0
+    },
+    {
+      "id": 2,
+      "name": "Forward test (auto)",
+      "start_day": "2026-11-23",
+      "cursor_day": "2026-11-27",
+      "capital_paisa": 1000000000,
+      "cash_paisa": 454489946,
+      "realized_paisa": 0
+    }
+  ],
+  "accounts_after": [
+    {
+      "id": 1,
+      "name": "Paper practice",
+      "start_day": "2026-12-03",
+      "cursor_day": null,
+      "capital_paisa": 1000000000,
+      "cash_paisa": 1000000000,
+      "realized_paisa": 0
+    },
+    {
+      "id": 2,
+      "name": "Forward test (auto)",
+      "start_day": "2026-12-03",
+      "cursor_day": null,
+      "capital_paisa": 1000000000,
+      "cash_paisa": 1000000000,
+      "realized_paisa": 0
+    }
+  ],
+  "backup": "/opt/fintrack-v2/releases/paper-reset-20261203/ledger-before-restorable.sql"
+}
