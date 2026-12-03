@@ -1,0 +1,16 @@
+[project]
+name = "fintrack-mcp"
+version = "0.1.0"
+description = "FinTrack MCP server — exposes FinTrack market data to Claude"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.29.0",
+    "mcp>=2.3.0",
+]
+
+[project.scripts]
+fintrack-mcp = "fintrack_mcp.server:mcp.run"
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13.0"]
+build-backend = "uv_build"
