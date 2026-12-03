@@ -652,7 +652,34 @@ async def get_option_chain(
         "greeks.rho_paisa_per_rate_point — all in integer-paisa units."
     )
 
-    return _wrap(data, warnings=warnings, missing=missing)
+    # Filter expiries and strikes.
+    spot_paisa: int | None = data.get("spot_paisa")
+    all_expiries: list[dict[str, Any]] = data.get("expiries", [])
+
+    if expiry:
+        filtered_expiries = [e for e in all_expiries if e.get("expiry") == expiry]
+        if not filtered_expiries:
+            warnings.append(f"No data for expiry {expiry}. Available: {[e.get('expiry') for e in all_expiries]}")
+            filtered_expiries = all_expiries[:1]  # fall back to nearest
+    else:
+        filtered_expiries = all_expiries[:1]  # nearest expiry only
+
+    if spot_paisa and filtered_expiries:
+        for exp in filtered_expiries:
+            contracts = exp.get("contracts", [])
+            # Find ATM index across sorted unique strikes.
+            strikes = sorted({c["strike_paisa"] for c in contracts})
+            if strikes:
+                atm_idx = min(range(len(strikes)), key=lambda i: abs(strikes[i] - spot_paisa))
+                lo, hi = max(0, atm_idx - strike_range), min(len(strikes) - 1, atm_idx + strike_range)
+                valid = set(strikes[lo : hi + 1])
+                exp["contracts"] = [c for c in contracts if c["strike_paisa"] in valid]
+                exp["atm_strike_paisa"] = strikes[atm_idx]
+                exp["strikes_shown"] = len(valid)
+                exp["strikes_total"] = len(strikes)
+
+    result = {**{k: v for k, v in data.items() if k != "expiries"}, "expiries": filtered_expiries}
+    return _wrap(result, warnings=warnings, missing=missing)
 
 
 @mcp.tool()
@@ -801,21 +828,31 @@ async def get_market_context(
         except Exception:
             missing.append("market_regime")
 
-        # Participant F&O positioning
+        # Participant F&O positioning (FII, DII, Pro, Client) from /api/data/reference.
         participant_data = None
         try:
-            params: dict[str, Any] = {}
+            ref_params: dict[str, Any] = {"days": 5}
             if date:
-                params["date"] = date
-            part_resp = await http.get("/api/data/participant-reviewed", params=params)
-            part_resp.raise_for_status()
-            participant_data = part_resp.json()
-        except Exception:
+                ref_params["days"] = 1  # single day context
+            ref_resp = await http.get("/api/data/reference", params=ref_params)
+            ref_resp.raise_for_status()
+            ref_json = ref_resp.json()
+            participant_data = {
+                "sessions": ref_json.get("participants", []),
+                "ledger_summary": {
+                    k: v.get("newest") for k, v in ref_json.get("ledger", {}).items()
+                },
+            }
+        except Exception as exc:
             missing.append("participant_fo_positions")
-            warnings.append("Participant F&O positioning unavailable — NSE reference data may not be loaded yet.")
+            warnings.append(f"Participant F&O positioning unavailable: {exc}")
 
     warnings.append("GIFT Nifty and global indices are NOT stored by FinTrack. Use an external source.")
-    warnings.append("FII/DII cash-market flows are from NSE's archive and typically reflect the prior trading day.")
+    warnings.append(
+        "FII/DII cash-market flows (equity segment) are NOT stored. "
+        "What IS available: participant F&O OI and volume (FII, DII, Pro, Client) from NSE's archive — "
+        "these are futures + options contract positions, not cash equity inflows."
+    )
     warnings.append("'Long buildup' or 'short covering' inferences are directional signals, not confirmed outcomes.")
 
     return _wrap(
@@ -1075,7 +1112,24 @@ async def get_data_health(
             try:
                 cov_resp = await http.get("/api/data/coverage")
                 cov_resp.raise_for_status()
-                coverage = cov_resp.json()
+                full_cov = cov_resp.json()
+                # Filter the symbols array to only the requested ones.
+                sym_set = {s.strip().upper() for s in symbols.split(",") if s.strip()}
+                all_sym = full_cov.get("symbols", [])
+                filtered = [
+                    s for s in all_sym
+                    if s.get("symbol", "").upper() in sym_set
+                    or s.get("symbol", "").split(":", 1)[-1].upper() in sym_set
+                ]
+                coverage = {
+                    **{k: v for k, v in full_cov.items() if k != "symbols"},
+                    "symbols": filtered,
+                    "filtered_to": sorted(sym_set),
+                    "matched": len(filtered),
+                    "not_found": sorted(
+                        sym_set - {s.get("symbol", "").split(":", 1)[-1].upper() for s in filtered}
+                    ),
+                }
             except Exception:
                 missing.append("candle_coverage")
 

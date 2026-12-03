@@ -396,6 +396,77 @@ async def get_fo(request: Request) -> JSONResponse:
         return JSONResponse(await fo_summary(conn))
 
 
+@router.get("/fo-daily")
+async def get_fo_daily_records(
+    request: Request,
+    underlying: str,
+    opt_type: str = "FUT",
+    days: int = 30,
+    expiry: str | None = None,
+) -> JSONResponse:
+    """Recent daily F&O records for one underlying from NSE bhavcopy.
+
+    opt_type: FUT (default), CE, or PE.
+    days: how many trading days back to look (default 30).
+    expiry: optional YYYY-MM-DD to filter to one contract.
+    """
+    opt_upper = opt_type.upper()
+    if opt_upper not in ("FUT", "CE", "PE"):
+        return JSONResponse({"detail": "opt_type must be FUT, CE, or PE"}, status_code=422)
+
+    underlying_upper = underlying.upper()
+    cutoff = request.app.state.clock.now().astimezone(MARKET_TZ).date() - timedelta(days=days)
+    expiry_date: date | None = None
+    if expiry:
+        try:
+            expiry_date = date.fromisoformat(expiry)
+        except ValueError:
+            return JSONResponse({"detail": "expiry must be YYYY-MM-DD"}, status_code=422)
+
+    async with request.app.state.pool.acquire() as conn:
+        rows = await conn.fetch(
+            """SELECT trade_date, underlying, kind, expiry, opt_type,
+                      open_paisa, high_paisa, low_paisa, close_paisa, settle_paisa,
+                      contracts, open_interest, oi_change, lot_size, underlying_paisa
+               FROM app.fo_daily
+               WHERE underlying = $1 AND opt_type = $2
+                 AND trade_date >= $3
+                 AND ($4::date IS NULL OR expiry = $4)
+               ORDER BY trade_date DESC, expiry ASC
+               LIMIT 500""",
+            underlying_upper, opt_upper, cutoff, expiry_date,
+        )
+
+    if not rows:
+        return JSONResponse(
+            {"detail": f"No {opt_upper} records for {underlying_upper} in the last {days} days"},
+            status_code=404,
+        )
+
+    return JSONResponse({
+        "underlying": underlying_upper,
+        "opt_type": opt_upper,
+        "count": len(rows),
+        "records": [
+            {
+                "trade_date": r["trade_date"].isoformat(),
+                "expiry": r["expiry"].isoformat(),
+                "open_paisa": r["open_paisa"],
+                "high_paisa": r["high_paisa"],
+                "low_paisa": r["low_paisa"],
+                "close_paisa": r["close_paisa"],
+                "settle_paisa": r["settle_paisa"],
+                "contracts": r["contracts"],
+                "open_interest": r["open_interest"],
+                "oi_change": r["oi_change"],
+                "lot_size": r["lot_size"],
+                "underlying_paisa": r["underlying_paisa"],
+            }
+            for r in rows
+        ],
+    })
+
+
 @router.get("/ticks")
 async def get_ticks(request: Request) -> JSONResponse:
     """Slice 1d status: live capture, recent runs, Parquet export ledger, chain snapshots."""
