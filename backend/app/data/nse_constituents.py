@@ -36,9 +36,9 @@ async def load_index_constituents(
     pool: Any,
     http_client: httpx.AsyncClient,
     settings: Settings,
+    today: date,
 ) -> dict[str, Any]:
     """Download and store index constituent lists from NSE archive. Returns summary."""
-    today = date.today()
     summary: dict[str, Any] = {}
 
     for index_symbol, url in _INDEX_URLS.items():
@@ -129,10 +129,10 @@ def _parse_csv(text: str) -> list[dict[str, str]]:
 async def get_latest_constituents(
     conn: Any,
     index_symbol: str,
-    as_of: date | None = None,
+    as_of: date,
 ) -> list[dict[str, Any]] | None:
-    """Return the most recent constituent list for index_symbol, optionally as of a date."""
-    date_filter = as_of or date.today()
+    """Return the most recent constituent list for index_symbol, as of a date."""
+    date_filter = as_of
     rows = await conn.fetch(
         """SELECT member_symbol, company_name, industry, series, isin, weight_pct, effective_date
            FROM app.index_constituents

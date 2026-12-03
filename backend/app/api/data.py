@@ -21,6 +21,7 @@ GET  /api/data/news, /macro    → recent headlines + feed status; FRED series +
 POST /api/data/calendar/import → reviewed economic-calendar CSV, all-or-nothing (bearer)
 GET  /api/data/calendar[?days] → upcoming economic events with their source links
 GET  /api/data/ticks           → 1d: tick capture status, Parquet export ledger, chain snapshots
+GET  /api/data/quote?symbols   → newest captured tick per symbol, with its age (live price)
 GET  /api/data/chain?underlying → the newest raw option-chain snapshot of one underlying
 GET  /api/data/candles         → paged chart candles per interval, adjusted or as-traded
 """
@@ -47,6 +48,7 @@ from app.data.instruments import GIFT_NIFTY_SYMBOL
 from app.data.intraday import DERIVED_MINUTES, derive_bars
 from app.data.intraday_coverage import intraday_report, review_sessions
 from app.data.jobs import IngestRunner
+from app.data.nse_constituents import get_latest_constituents, load_index_constituents
 from app.data.nse_load import reset_archive_day
 from app.data.nse_reference import DATASETS
 from app.data.participant_usable import reviewed_participants
@@ -58,8 +60,7 @@ from app.data.reference_report import (
     reference_ledger,
 )
 from app.data.stock import stock_profile
-from app.data.nse_constituents import get_latest_constituents, load_index_constituents
-from app.data.tick_report import latest_chain, ticks_status
+from app.data.tick_report import latest_chain, latest_quotes, ticks_status
 
 router = APIRouter(prefix="/api/data")
 
@@ -434,7 +435,10 @@ async def get_fo_daily_records(
                  AND ($4::date IS NULL OR expiry = $4)
                ORDER BY trade_date DESC, expiry ASC
                LIMIT 500""",
-            underlying_upper, opt_upper, cutoff, expiry_date,
+            underlying_upper,
+            opt_upper,
+            cutoff,
+            expiry_date,
         )
 
     if not rows:
@@ -443,28 +447,30 @@ async def get_fo_daily_records(
             status_code=404,
         )
 
-    return JSONResponse({
-        "underlying": underlying_upper,
-        "opt_type": opt_upper,
-        "count": len(rows),
-        "records": [
-            {
-                "trade_date": r["trade_date"].isoformat(),
-                "expiry": r["expiry"].isoformat(),
-                "open_paisa": r["open_paisa"],
-                "high_paisa": r["high_paisa"],
-                "low_paisa": r["low_paisa"],
-                "close_paisa": r["close_paisa"],
-                "settle_paisa": r["settle_paisa"],
-                "contracts": r["contracts"],
-                "open_interest": r["open_interest"],
-                "oi_change": r["oi_change"],
-                "lot_size": r["lot_size"],
-                "underlying_paisa": r["underlying_paisa"],
-            }
-            for r in rows
-        ],
-    })
+    return JSONResponse(
+        {
+            "underlying": underlying_upper,
+            "opt_type": opt_upper,
+            "count": len(rows),
+            "records": [
+                {
+                    "trade_date": r["trade_date"].isoformat(),
+                    "expiry": r["expiry"].isoformat(),
+                    "open_paisa": r["open_paisa"],
+                    "high_paisa": r["high_paisa"],
+                    "low_paisa": r["low_paisa"],
+                    "close_paisa": r["close_paisa"],
+                    "settle_paisa": r["settle_paisa"],
+                    "contracts": r["contracts"],
+                    "open_interest": r["open_interest"],
+                    "oi_change": r["oi_change"],
+                    "lot_size": r["lot_size"],
+                    "underlying_paisa": r["underlying_paisa"],
+                }
+                for r in rows
+            ],
+        }
+    )
 
 
 @router.get("/ticks")
@@ -479,6 +485,46 @@ async def get_ticks(request: Request) -> JSONResponse:
         return JSONResponse(
             await ticks_status(conn, cap.stats.to_dict() if cap is not None else None)
         )
+
+
+@router.get("/quote")
+async def get_quote(request: Request, symbols: str, lookback_minutes: int = 120) -> JSONResponse:
+    """Latest captured tick per symbol — the only live price source during market hours.
+
+    `app.ohlcv_1m` is batch-loaded after the close, so it holds nothing for today while
+    the session runs; these ticks do. Each quote carries `age_seconds`, and the response
+    says whether capture is currently connected: a large age means capture stopped.
+    """
+    wanted = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+    if not wanted:
+        return JSONResponse({"detail": "symbols is required"}, status_code=422)
+    if len(wanted) > 50:
+        return JSONResponse({"detail": "at most 50 symbols per call"}, status_code=422)
+    if not 1 <= lookback_minutes <= 1440:
+        return JSONResponse({"detail": "lookback_minutes must be 1..1440"}, status_code=422)
+
+    now = request.app.state.clock.now()
+    async with request.app.state.pool.acquire() as conn:
+        quotes = await latest_quotes(conn, wanted, now, lookback_minutes)
+
+    cap = getattr(request.app.state, "capture", None)
+    connected = bool(cap is not None and cap.stats.to_dict().get("connected"))
+    return JSONResponse(
+        {
+            "as_of": now.isoformat(),
+            "capture_connected": connected,
+            "source": "app.ticks (Kite WebSocket capture)",
+            "prices": "integer paisa",
+            "found": len(quotes),
+            "missing": [s for s in wanted if s not in quotes],
+            "quotes": quotes,
+            "note": (
+                "Ticks flow only while the capture job holds a WebSocket (from "
+                "TICKS_CAPTURE_CRON until the close, trading days). When capture_connected "
+                "is false, age_seconds tells you how old the last price really is."
+            ),
+        }
+    )
 
 
 @router.get("/chain")
@@ -588,11 +634,15 @@ async def get_index_constituents_endpoint(
     date: date | None = None,
 ) -> JSONResponse:
     """Latest constituent list for an NSE index (e.g. NSE:NIFTY BANK)."""
+    as_of = date or request.app.state.clock.now().astimezone(MARKET_TZ).date()
     async with request.app.state.pool.acquire() as conn:
-        rows = await get_latest_constituents(conn, symbol.upper(), date)
+        rows = await get_latest_constituents(conn, symbol.upper(), as_of)
     if rows is None:
         return JSONResponse(
-            {"detail": f"No constituent data for {symbol}. Run POST /api/data/ingest/index-constituents first."},
+            {
+                "detail": f"No constituent data for {symbol}. "
+                "Run POST /api/data/ingest/index-constituents first."
+            },
             status_code=404,
         )
     return JSONResponse(
@@ -616,7 +666,8 @@ async def ingest_index_constituents(request: Request) -> JSONResponse:
     """Download and store NSE index constituent lists. Auth-protected."""
     settings = request.app.state.settings
     http = request.app.state.http
-    summary = await load_index_constituents(request.app.state.pool, http, settings)
+    today = request.app.state.clock.now().astimezone(MARKET_TZ).date()
+    summary = await load_index_constituents(request.app.state.pool, http, settings, today)
     ok = all(v.get("status") in ("ok", "not_found_404") for v in summary.values())
     return JSONResponse({"summary": summary}, status_code=200 if ok else 207)
 
@@ -635,7 +686,9 @@ async def get_futures_oi(
     underlying_up = underlying.upper()
     _VALID = {"1m", "5m", "15m", "30m", "1h"}
     if interval not in _VALID:
-        return JSONResponse({"detail": f"interval must be one of {sorted(_VALID)}"}, status_code=422)
+        return JSONResponse(
+            {"detail": f"interval must be one of {sorted(_VALID)}"}, status_code=422
+        )
 
     async with request.app.state.pool.acquire() as conn:
         if interval == "1m":
@@ -664,7 +717,7 @@ async def get_futures_oi(
                        date_trunc('hour', ts) + INTERVAL '1 minute'
                            * (EXTRACT(minute FROM ts)::int / $3 * $3) AS window_ts,
                        (array_agg(close_paisa ORDER BY ts DESC))[1] AS close_paisa,
-                       SUM(volume) AS volume,
+                       SUM(volume)::bigint AS volume,
                        (array_agg(oi ORDER BY ts DESC))[1] AS oi,
                        (array_agg(expiry ORDER BY ts DESC))[1] AS expiry
                    FROM app.futures_oi_1m
@@ -689,7 +742,10 @@ async def get_futures_oi(
 
     if not bars:
         return JSONResponse(
-            {"detail": f"No futures OI data for {underlying_up}. Kite must be connected and the intraday job must have run."},
+            {
+                "detail": f"No futures OI data for {underlying_up}. Kite must be "
+                "connected and the intraday job must have run."
+            },
             status_code=404,
         )
     return JSONResponse(
@@ -699,6 +755,7 @@ async def get_futures_oi(
             "interval": interval,
             "count": len(bars),
             "bars": bars,
-            "note": "close_paisa is futures price. oi is last OI in the interval (snapshot, not cumulative). ts is Unix seconds UTC.",
+            "note": "close_paisa is futures price. oi is last OI in the interval "
+            "(snapshot, not cumulative). ts is Unix seconds UTC.",
         }
     )

@@ -144,29 +144,32 @@ async def get_trading_context(
             warnings.append(f"Market analysis unavailable: {exc}")
             analysis = {}
 
-        # Live intraday price: use the latest 1m bar when market is open.
+        # Live price: the tick capture is the only source current during the session.
         live_price: dict[str, Any] | None = None
-        if is_market_open and intraday_tfs:
-            try:
-                lp_resp = await http.get(
-                    "/api/data/candles",
-                    params={"symbol": sym, "interval": "1m", "count": 1},
-                )
-                lp_resp.raise_for_status()
-                lp_bars = lp_resp.json().get("bars", [])
-                if lp_bars:
-                    b = lp_bars[-1]
-                    live_price = {
-                        "last_paisa": b.get("c"),
-                        "high_paisa": b.get("h"),
-                        "low_paisa": b.get("l"),
-                        "bar_ts": b.get("t"),
-                        "interval": "1m",
-                        "source": "stored_1m_candle",
-                        "note": "Stored 1m bar — batch-loaded at 16:40 IST; during market hours shows yesterday's close.",
-                    }
-            except Exception:
-                missing.append("live_1m_price")
+        try:
+            q_resp = await http.get("/api/data/quote", params={"symbols": sym})
+            q_resp.raise_for_status()
+            q_json = q_resp.json()
+            tick = q_json.get("quotes", {}).get(sym)
+            if tick and tick.get("ltp_paisa"):
+                live_price = {
+                    "last_paisa": tick["ltp_paisa"],
+                    "bid_paisa": tick.get("bid_paisa"),
+                    "ask_paisa": tick.get("ask_paisa"),
+                    "volume": tick.get("volume"),
+                    "bar_ts": tick.get("ts"),
+                    "data_age_seconds": tick.get("age_seconds"),
+                    "interval": "tick",
+                    "source": "live_tick_capture",
+                    "capture_connected": q_json.get("capture_connected"),
+                }
+                if not q_json.get("capture_connected"):
+                    warnings.append(
+                        f"Tick capture is not connected — this price is "
+                        f"{tick.get('age_seconds')}s old and will not update."
+                    )
+        except Exception:
+            missing.append("live_tick_price")
 
         # Per-timeframe indicators for every requested interval.
         tf_indicators: dict[str, Any] = {}
@@ -233,10 +236,10 @@ async def get_trading_context(
     signals = analysis.get("strategy_signals", {})
     analysis_price = analysis.get("price", {})
 
-    # Compose the price block: prefer live 1m price if available, else analysis price.
+    # Compose the price block: prefer the live tick, else the stored analysis price.
     price_block: dict[str, Any]
     if live_price:
-        price_block = live_price
+        price_block = {**live_price, "currency": "INR_paisa"}
     else:
         price_block = {
             "last_paisa": analysis_price.get("last_paisa"),
@@ -246,9 +249,17 @@ async def get_trading_context(
         }
         if is_market_open:
             warnings.append(
-                "Live 1m price unavailable for this symbol during market hours. "
-                "Shown price is from stored analysis (may be yesterday's close)."
+                "No live tick for this symbol. The shown price is from stored candles, "
+                "which hold yesterday's close during market hours (1m bars batch-load "
+                "at 16:40 IST)."
             )
+
+    if is_market_open:
+        warnings.append(
+            "The indicators in trend/per_timeframe are computed from STORED bars, which "
+            "do not include today's session until the 16:40 IST ingest. Only price "
+            "(from the tick capture) is live."
+        )
 
     if horizon == "premarket" and _market_status() != "closed":
         warnings.append("Pre-market horizon requested but market is currently open or in post-close.")
@@ -382,16 +393,28 @@ async def get_market_snapshot(
                  e.g. 'NSE:NIFTY BANK,NSE:RELIANCE,NSE:TCS'.
 
     Returns last price, prior close, change, volume and timestamp for each symbol.
-    Note: Prices come from stored candles (not a live tick feed) and may be up to
-    a few minutes stale during market hours.
+    During market hours the price comes from the live tick capture (seconds old) and
+    carries data_age_seconds; outside it, from the last stored candle.
     """
     warnings: list[str] = []
     missing: list[str] = []
     results: dict[str, Any] = {}
     is_open = _market_status() == "open"
+    wanted = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+
+    # Live ticks are the only source with today's prices while the session runs.
+    live_quotes: dict[str, Any] = {}
+    capture_connected = False
+    async with _client() as http:
+        try:
+            q = await _get(http, "/api/data/quote", symbols=",".join(wanted))
+            live_quotes = q.get("quotes", {})
+            capture_connected = bool(q.get("capture_connected"))
+        except Exception:
+            pass
 
     async with _client() as http:
-        for sym in [s.strip().upper() for s in symbols.split(",") if s.strip()]:
+        for sym in wanted:
             try:
                 # Daily bars: indicators endpoint returns "rows", not "bars".
                 daily = await _get(http, "/api/analytics/indicators", symbol=sym, interval="D", count=2)
@@ -401,9 +424,40 @@ async def get_market_snapshot(
 
                 entry: dict[str, Any] = {"symbol": sym}
 
-                # Try the latest 1m candle first (from /api/data/candles which returns "bars").
-                # Note: 1m bars are batch-loaded at 16:40 IST after market close.
-                # During market hours they may still be from yesterday.
+                # A live tick, when capture is running, is the only price that is current.
+                tick = live_quotes.get(sym)
+                if tick and tick.get("ltp_paisa"):
+                    tick_age = tick.get("age_seconds")
+                    entry.update({
+                        "last_paisa": tick["ltp_paisa"],
+                        "avg_price_paisa": tick.get("atp_paisa"),
+                        "volume": tick.get("volume"),
+                        "oi": tick.get("oi"),
+                        "bid_paisa": tick.get("bid_paisa"),
+                        "ask_paisa": tick.get("ask_paisa"),
+                        "buy_qty": tick.get("buy_qty"),
+                        "sell_qty": tick.get("sell_qty"),
+                        "bar_ts": tick.get("ts"),
+                        "data_age_seconds": tick_age,
+                        "interval": "tick",
+                        "source": "live_tick_capture",
+                        "prev_close_paisa": prev_close,
+                        "change_vs_prev_close_bps": (
+                            round((tick["ltp_paisa"] - prev_close) * 10000 // prev_close)
+                            if prev_close
+                            else None
+                        ),
+                    })
+                    if not capture_connected:
+                        warnings.append(
+                            f"{sym}: tick capture is NOT connected — this price is "
+                            f"{tick_age}s old and will not update."
+                        )
+                    results[sym] = entry
+                    continue
+
+                # No live tick: fall back to stored candles, which are batch-loaded
+                # at 16:40 IST and therefore hold nothing for today during the session.
                 bar_used: dict[str, Any] | None = None
                 try:
                     intraday = await _get(http, "/api/data/candles", symbol=sym, interval="1m", count=2)
@@ -471,14 +525,72 @@ async def get_market_snapshot(
                 missing.append(sym)
 
     if is_open:
-        warnings.append(
-            "IMPORTANT: 1m bars are batch-ingested at 16:40 IST after market close. "
-            "During market hours, the most recent stored bar is from yesterday's close. "
-            "Real-time prices are NOT available via this MCP server."
-        )
+        if capture_connected:
+            warnings.append(
+                "Live prices are from the Kite tick capture (seconds old) — check each "
+                "symbol's data_age_seconds. Stored 1m/daily bars still hold yesterday's "
+                "data until the 16:40 IST batch ingest."
+            )
+        else:
+            warnings.append(
+                "Tick capture is NOT connected, so no price here is current. Stored 1m "
+                "bars batch-load at 16:40 IST, so during market hours they hold yesterday's "
+                "close. Check data_age_seconds on every symbol before acting."
+            )
     else:
         warnings.append("Market is closed. Prices are yesterday's official Kite-adjusted close.")
     return _wrap(results, warnings=warnings, missing=missing)
+
+
+@mcp.tool()
+async def get_live_quote(
+    symbols: str,
+    lookback_minutes: int = 120,
+) -> dict[str, Any]:
+    """Get the latest LIVE tick price per symbol, with full depth and its exact age.
+
+    Args:
+        symbols:          Comma-separated EXCHANGE:TRADINGSYMBOL, max 50,
+                          e.g. 'NSE:RELIANCE,NSE:NIFTY 50'.
+        lookback_minutes: How far back to accept a tick (default 120).
+
+    This is the ONLY source of current prices during market hours. FinTrack's 1m and
+    daily candles are batch-ingested at 16:40 IST, so they hold nothing for today while
+    the session runs — use this tool, not get_market_snapshot's candles, for live prices.
+
+    Ticks flow only while the capture job holds a Kite WebSocket (from ~08:58 IST to the
+    close, trading days). Always read `capture_connected` and each quote's
+    `age_seconds`: if capture is down, the prices are frozen at whenever it stopped.
+    Prices are integer paisa; bid/ask and buy/sell quantity come from the depth packet.
+    """
+    wanted = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+    if not wanted:
+        return _wrap(None, warnings=["symbols is required"], missing=["quotes"])
+
+    async with _client() as http:
+        try:
+            data = await _get(
+                http, "/api/data/quote",
+                symbols=",".join(wanted), lookback_minutes=lookback_minutes,
+            )
+        except Exception as exc:
+            return _wrap(None, warnings=[f"Quote fetch failed: {exc}"], missing=["quotes"])
+
+    warnings: list[str] = []
+    if not data.get("capture_connected"):
+        warnings.append(
+            "Tick capture is NOT connected — these prices are frozen at the age shown "
+            "and will not update. Outside 08:58-15:40 IST on a trading day this is expected."
+        )
+    stale = [
+        f"{s} ({q.get('age_seconds')}s)"
+        for s, q in data.get("quotes", {}).items()
+        if (q.get("age_seconds") or 0) > 60
+    ]
+    if stale:
+        warnings.append(f"Quotes older than 60s: {', '.join(stale)}")
+
+    return _wrap(data, warnings=warnings, missing=data.get("missing", []))
 
 
 @mcp.tool()

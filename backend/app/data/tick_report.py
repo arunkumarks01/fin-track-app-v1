@@ -2,12 +2,50 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 
 def _iso(v: date | datetime | None) -> str | None:
     return v.isoformat() if v else None
+
+
+async def latest_quotes(
+    conn: Any, symbols: list[str], now: datetime, lookback_minutes: int
+) -> dict[str, Any]:
+    """The newest captured tick per symbol, each with its own age in seconds.
+
+    Ticks only arrive while the capture job holds a WebSocket, so a large age means
+    capture is stopped — not that the price stood still. The caller must surface the age.
+    """
+    rows = await conn.fetch(
+        """SELECT DISTINCT ON (t.sid)
+                  i.symbol, t.ts, t.ltp, t.atp, t.volume, t.oi, t.ltt,
+                  t.buy_qty, t.sell_qty, t.b1p, t.a1p
+           FROM app.ticks t
+           JOIN app.instrument_ids i ON i.sid = t.sid
+           WHERE i.symbol = ANY($1::text[]) AND t.ts >= $2
+           ORDER BY t.sid, t.ts DESC""",
+        symbols,
+        now - timedelta(minutes=lookback_minutes),
+    )
+    return {
+        r["symbol"]: {
+            "symbol": r["symbol"],
+            "ts": _iso(r["ts"]),
+            "age_seconds": round((now - r["ts"]).total_seconds(), 1),
+            "ltp_paisa": r["ltp"],
+            "atp_paisa": r["atp"],
+            "volume": r["volume"],
+            "oi": r["oi"],
+            "bid_paisa": r["b1p"],
+            "ask_paisa": r["a1p"],
+            "buy_qty": r["buy_qty"],
+            "sell_qty": r["sell_qty"],
+            "last_trade_at": _iso(r["ltt"]),
+        }
+        for r in rows
+    }
 
 
 async def ticks_status(conn: Any, live: dict[str, Any] | None) -> dict[str, Any]:

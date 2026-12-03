@@ -104,6 +104,9 @@ class Settings(BaseSettings):
     # --- slice 1d: live tick capture (DEC-1D-TICKS) ---
     kite_ws_url: str = "wss://ws.kite.trade"
     ticks_capture_cron: str = "58 8 * * mon-fri"  # IST, before the 09:00 pre-open
+    # Capture is a long-running task, so a restart mid-session would otherwise lose the
+    # rest of the day's ticks: this re-starts it inside its own window.
+    ticks_watchdog_cron: str = "*/5 9-15 * * mon-fri"  # IST
     # capture window (IST): pre-open 09:00 .. post-close 16:00 (covers derivatives to 15:45
     # from 2026-12-07 and the 15:50-16:00 post-close session)
     ticks_capture_start: time = time(9, 0)
@@ -382,6 +385,7 @@ class Settings(BaseSettings):
         "intraday_ingest_cron",
         "news_fetch_cron",
         "ticks_capture_cron",
+        "ticks_watchdog_cron",
         "chain_cron",
         "scoring_swing_morning_cron",
         "scoring_swing_close_cron",

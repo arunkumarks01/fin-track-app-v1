@@ -13,7 +13,7 @@ each month.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from app.broker.kite.client import KiteClient, parse_candle
@@ -74,7 +74,10 @@ async def _fetch_one(
             today,
         )
         if contract is None:
-            return {"status": "no_contract", "reason": f"no active futures contract for {underlying}"}
+            return {
+                "status": "no_contract",
+                "reason": f"no active futures contract for {underlying}",
+            }
 
         token: int = contract["instrument_token"]
         expiry: date = contract["expiry"]

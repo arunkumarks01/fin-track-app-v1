@@ -203,6 +203,29 @@ def create_app(
                     job_id="paper_intraday_monitor",
                 )
             if kite is not None:
+
+                async def _ticks_watchdog_job() -> dict[str, Any]:
+                    now = clk.now()
+                    if sessions.current() is None:
+                        return {"skipped": "no kite session"}
+                    start_at, end_at = capture.window(now)
+                    if now.astimezone(MARKET_TZ).weekday() >= 5 or not start_at <= now < end_at:
+                        return {"skipped": "outside capture window"}
+                    if capture.stats.to_dict().get("connected"):
+                        return {"ok": "capturing"}
+                    return {
+                        "restarted": ingest.start_service(
+                            "ticks_capture", services["ticks_capture"]
+                        )
+                    }
+
+                register_job(
+                    scheduler,
+                    _ticks_watchdog_job,
+                    CronTrigger.from_crontab(cfg.ticks_watchdog_cron, timezone=MARKET_TZ),
+                    job_id="ticks_capture_watchdog",
+                )
+
                 from app.data import extract_futures_oi
 
                 async def _futures_oi_job() -> dict[str, Any]:
