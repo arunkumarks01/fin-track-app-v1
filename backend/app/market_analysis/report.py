@@ -187,17 +187,22 @@ def build_report(
         else None
     )
     age = max(0, int((as_of - latest_end).total_seconds())) if latest_end else None
-    delayed = bool(
+    # The quote and the candles run on different clocks: intraday bars are ingested in
+    # one batch after the close, so mid-session they are a day behind even while the
+    # quote is seconds old. A stale candle series must not mark a verified quote stale.
+    bars_stale = bool(
         request.as_of is None
         and regular_window
         and (age is None or age > settings.analysis_stale_seconds)
     )
-    if delayed:
+    if bars_stale:
         status = "partial" if latest else "unavailable"
         limitations.append(
-            "Live price freshness is not verified; "
-            "do not treat the displayed close as a current quote."
+            "Indicators are computed through the last stored candle, not the running "
+            "session; intraday bars are ingested in one batch after the close."
         )
+    quote_age: int | None = None
+    quote_stale = False
     if quote is not None and request.as_of is None:
         quote_time = quote.get("last_trade_at") or quote.get("broker_timestamp")
         quote_age = (
@@ -206,12 +211,19 @@ def build_report(
             else None
         )
         if regular_window and (quote_age is None or quote_age > settings.analysis_stale_seconds):
-            delayed = True
+            quote_stale = True
             status = "partial"
             limitations.append(
                 "Quote trade time is stale or unverified; "
                 "a recent receipt is not proof of a new trade."
             )
+    # With no quote the candles are the only price, so their staleness governs.
+    delayed = quote_stale if quote is not None else bars_stale
+    if delayed and quote is None:
+        limitations.append(
+            "Live price freshness is not verified; "
+            "do not treat the displayed close as a current quote."
+        )
     if latest is None:
         headline = "No usable price history"
         action = "Log in to Kite from Admin and retry, or choose an instrument with stored history."
@@ -271,9 +283,15 @@ def build_report(
             else "observed"
             if regular_window
             else "outside_regular_hours",
+            # Two different clocks: the quote can be seconds old while the candles it is
+            # charted against are a day behind, because 1m bars land in one batch after
+            # the close. Reporting a single "age" conflated them.
             "age_seconds": age,
+            "bars_age_seconds": age,
+            "quote_age_seconds": quote_age,
             "quote_timestamp": quote.get("broker_timestamp") if quote else None,
             "last_trade_at": quote.get("last_trade_at") if quote else None,
+            "bars_through": segment[-1].t if segment else None,
             "session_schedule": "regular_hours_assumed; special sessions not verified",
         },
         "trend": {
