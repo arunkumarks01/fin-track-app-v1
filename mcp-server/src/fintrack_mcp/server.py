@@ -182,23 +182,35 @@ async def get_trading_context(
                     interval=tf,
                     count=50,
                 )
-                # Indicators endpoint returns "rows", not "bars".
+                # Rows are {t, usable_bars, status, values:{...}} — the indicator
+                # numbers are nested under "values" and carry _paisa/_pct suffixes.
                 rows = tf_data.get("rows", [])
                 latest_bar = rows[-1] if rows else {}
+                vals = latest_bar.get("values") or {}
                 tf_indicators[tf] = {
                     "interval": tf,
                     "bar_count": len(rows),
                     "latest": {
                         "ts": latest_bar.get("t"),
-                        "close_paisa": latest_bar.get("c"),
-                        "ema_20_paisa": latest_bar.get("ema_20"),
-                        "ema_50_paisa": latest_bar.get("ema_50"),
-                        "rsi": latest_bar.get("rsi"),
-                        "atr_paisa": latest_bar.get("atr"),
-                        "adx": latest_bar.get("adx"),
-                        "volume": latest_bar.get("v"),
+                        "bar_status": latest_bar.get("status"),
+                        "usable_bars": latest_bar.get("usable_bars"),
+                        "ema_20_paisa": vals.get("ema_20_paisa"),
+                        "ema_50_paisa": vals.get("ema_50_paisa"),
+                        "ema_200_paisa": vals.get("ema_200_paisa"),
+                        "sma_20_paisa": vals.get("sma_20_paisa"),
+                        "rsi_pct": vals.get("rsi_pct"),
+                        "atr_paisa": vals.get("atr_paisa"),
+                        "adx": vals.get("adx"),
+                        "macd_paisa": vals.get("macd_paisa"),
+                        "macd_signal_paisa": vals.get("macd_signal_paisa"),
+                        "bollinger_upper_paisa": vals.get("bollinger_upper_paisa"),
+                        "bollinger_lower_paisa": vals.get("bollinger_lower_paisa"),
                     },
-                    "freshness": tf_data.get("freshness"),
+                    # Analytics deliberately excludes the unfinished day, so these say
+                    # which session the indicators actually reach.
+                    "latest_benchmark_session": tf_data.get("latest_benchmark_session"),
+                    "behind_benchmark": tf_data.get("behind_benchmark"),
+                    "status": tf_data.get("status"),
                 }
             except Exception as exc:
                 tf_indicators[tf] = {"interval": tf, "error": str(exc)}
@@ -416,11 +428,12 @@ async def get_market_snapshot(
     async with _client() as http:
         for sym in wanted:
             try:
-                # Daily bars: indicators endpoint returns "rows", not "bars".
-                daily = await _get(http, "/api/analytics/indicators", symbol=sym, interval="D", count=2)
-                daily_rows = daily.get("rows", [])
-                prev_close = daily_rows[-2].get("c") if len(daily_rows) >= 2 else None
-                daily_latest = daily_rows[-1] if daily_rows else None
+                # Use the candle service for OHLC: the indicators endpoint's rows carry
+                # only indicator values under "values", with no close price at all.
+                daily = await _get(http, "/api/data/candles", symbol=sym, interval="D", count=2)
+                daily_bars = daily.get("bars", [])
+                prev_close = daily_bars[-2].get("c") if len(daily_bars) >= 2 else None
+                daily_latest = daily_bars[-1] if daily_bars else None
 
                 entry: dict[str, Any] = {"symbol": sym}
 
@@ -821,10 +834,11 @@ async def get_futures_data(
 
     async with _client() as http:
         try:
-            params: dict[str, Any] = {"symbol": fo_sym, "instrument_type": "FUT"}
+            # The endpoint takes underlying/opt_type/days, not symbol/instrument_type.
+            # NSE's F&O bhavcopy lags by days, so look back far enough to find a session.
+            params: dict[str, Any] = {"underlying": fo_sym, "opt_type": "FUT", "days": 30}
             if expiry:
                 params["expiry"] = expiry
-            # F&O bhavcopy endpoint
             resp = await http.get("/api/data/fo-daily", params=params)
             if resp.status_code == 404:
                 warnings.append(
@@ -905,9 +919,13 @@ async def get_index_constituents(
             return _wrap(None, warnings=warnings, missing=missing)
 
     warnings.append(
-        "Constituent weights are from NSE's published index methodology CSV files. "
-        "Per-constituent VWAP and intraday index contribution are not available."
+        "weight_pct is ALWAYS null: NSE's constituent CSVs carry only company name, "
+        "industry, symbol, series and ISIN — no weights. Index weights are published "
+        "in NSE's monthly factsheet PDFs, or must be derived from free-float market cap. "
+        "Do not compute weighted index contribution from this response; membership and "
+        "sector are the usable fields."
     )
+    missing.append("weight_pct — not published in NSE's constituent CSVs")
     return _wrap(data, warnings=warnings, missing=missing)
 
 

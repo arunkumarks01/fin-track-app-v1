@@ -18,7 +18,11 @@ from app.core.clock import Clock
 from app.core.config import Settings
 from app.data.adjustment import AnalysisReport, run_adjustment_analysis
 from app.data.extract_daily import RunReport, last_final_daily_session, run_daily_backfill
-from app.data.extract_intraday import IntradayReport, run_intraday_backfill
+from app.data.extract_intraday import (
+    IntradayReport,
+    run_intraday_backfill,
+    run_intraday_catchup,
+)
 from app.data.fo_load import FoReport, run_fo_load
 from app.data.fred import fetch_fred
 from app.data.instruments import (
@@ -300,6 +304,16 @@ class IngestRunner:
             return out
 
         return await self._run("daily_ingest", work)
+
+    async def intraday_catchup(self) -> JobState:
+        """Today's closed 1m bars for the tracked watchlist, during the session."""
+
+        async def work() -> dict[str, Any]:
+            return await run_intraday_catchup(
+                self._pool, self._require_client(), self._s, self._clock
+            )
+
+        return await self._run("intraday_catchup", work)
 
     async def intraday_ingest(self, symbols: list[str] | None = None) -> JobState:
         """Newest-first 1m backfill + catch-up. Progress is published live in the job state."""

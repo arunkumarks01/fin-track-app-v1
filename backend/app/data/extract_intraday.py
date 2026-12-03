@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from app.broker.kite.client import KiteAuthError, KiteError
+from app.broker.kite.client import CandleParseError, KiteAuthError, KiteError, parse_candle
 from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.tradingdate import MARKET_TZ, trading_date_of
@@ -321,6 +321,86 @@ async def _fetch(source: HistoricalSource, m: Member, start: date, end: date) ->
         datetime.combine(start, time(0, 0), MARKET_TZ),
         datetime.combine(end, time(23, 59, 59), MARKET_TZ),
     )
+
+
+def _minute_closed(raw: Any, cutoff: datetime) -> bool:
+    """A bar stamped T covers [T, T+60s), so it is final only once T+60s has passed.
+
+    Unparseable records are kept so the commit path quarantines them with a reason
+    rather than dropping them here without a trace.
+    """
+    try:
+        return parse_candle(raw).ts + timedelta(minutes=1) <= cutoff
+    except CandleParseError:
+        return True
+
+
+async def run_intraday_catchup(
+    pool: Any,
+    source: HistoricalSource,
+    settings: Settings,
+    clock: Clock,
+) -> dict[str, Any]:
+    """Pull TODAY's closed 1-minute bars for the tracked symbols, during the session.
+
+    `run_intraday_backfill` deliberately stops at the last completed session, so until the
+    post-close batch runs there are no bars for today at all and every indicator reads a day
+    behind. This job narrows that gap for a short watchlist without touching the backfill's
+    contract: bars stay Kite-native, and it stores a minute only once that minute has closed
+    and Kite has had time to publish it. Storing a half-filled minute would be permanent
+    damage — the batch would re-fetch it, see different values, and quarantine it as
+    conflicts_with_stored rather than overwrite.
+    """
+    now = clock.now()
+    local = now.astimezone(MARKET_TZ)
+    if local.weekday() >= 5:
+        return {"skipped": "weekend"}
+    tracked = settings.intraday_catchup_symbols
+    if not tracked:
+        return {"skipped": "INTRADAY_CATCHUP_SYMBOLS is empty"}
+
+    today = local.date()
+    cutoff = local.replace(second=0, microsecond=0) - timedelta(
+        seconds=settings.intraday_catchup_lag_seconds
+    )
+
+    async with pool.acquire() as conn:
+        members = await _load_members(conn, list(tracked), True)
+    if not members:
+        return {"skipped": "no tracked symbol is an active universe member"}
+
+    per_symbol: dict[str, Any] = {}
+    inserted_total = 0
+    for m in members:
+        try:
+            records = await _fetch(source, m, today, today)
+            closed = [r for r in records if _minute_closed(r, cutoff)]
+            async with pool.acquire() as conn, conn.transaction():
+                ins, same, quar, clean = await _commit_window(
+                    conn, m, closed, today, today, now, None, settings.adj_tolerance_paisa
+                )
+                if clean:
+                    m.newest = max(m.newest or clean[-1].ts, clean[-1].ts)
+                await _save_cursor(conn, m, "ok", None, ins, now)
+            inserted_total += ins
+            per_symbol[m.symbol] = {
+                "stored": ins,
+                "already_stored": same,
+                "quarantined": quar,
+                "forming_held_back": len(records) - len(closed),
+            }
+        except KiteAuthError:
+            raise
+        except KiteError as exc:
+            per_symbol[m.symbol] = {"status": "error", "reason": str(exc)}
+            log.warning("intraday catchup %s: %s", m.symbol, exc)
+    return {
+        "as_of": now.isoformat(),
+        "closed_through": cutoff.isoformat(),
+        "symbols": len(members),
+        "inserted": inserted_total,
+        "per_symbol": per_symbol,
+    }
 
 
 async def run_intraday_backfill(

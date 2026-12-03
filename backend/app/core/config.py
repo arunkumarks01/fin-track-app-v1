@@ -240,6 +240,19 @@ class Settings(BaseSettings):
         default_factory=lambda: {"NSE": "NSE:NIFTY 50", "BSE": "BSE:SENSEX"}
     )
     intraday_ingest_cron: str = "40 16 * * mon-fri"  # IST
+    # Mid-session catch-up for a short watchlist, so indicators are not a day behind while
+    # the market is open. Deliberately NOT the whole universe: one Kite historical call per
+    # symbol per cycle against a 3/s limit. The post-close batch still completes the day.
+    intraday_catchup_cron: str = "*/5 9-15 * * mon-fri"  # IST
+    intraday_catchup_symbols: list[str] = Field(
+        default_factory=lambda: [
+            "NSE:NIFTY 50",
+            "NSE:NIFTY BANK",
+        ]
+    )
+    # A minute is stored only once it closed this many seconds ago, covering Kite's
+    # publishing lag; a partial minute stored now is quarantined by the batch later.
+    intraday_catchup_lag_seconds: int = Field(default=120, ge=60, le=900)
     # 1m bars are final the same evening (re-fetched next morning: identical, 2026-11-19)
     intraday_final_after_ist: time = time(16, 0)
     # per-instrument session calendar (revised DEC-1B): own norm, persistent re-baseline,
@@ -383,6 +396,7 @@ class Settings(BaseSettings):
         "ticks_retention_cron",
         "daily_ingest_cron",
         "intraday_ingest_cron",
+        "intraday_catchup_cron",
         "news_fetch_cron",
         "ticks_capture_cron",
         "ticks_watchdog_cron",

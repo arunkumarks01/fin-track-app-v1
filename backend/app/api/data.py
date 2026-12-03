@@ -4,6 +4,7 @@ GET  /api/data/coverage        → the Phase-1 gate report (read-only)
 GET  /api/data/jobs            → last ingestion job state
 POST /api/data/ingest/daily    → start universe refresh + daily backfill (bearer, background)
 POST /api/data/ingest/intraday → start the newest-first 1-minute backfill (bearer, background)
+POST /api/data/ingest/intraday-catchup → today's closed 1m bars for the watchlist (bearer)
 GET  /api/data/coverage/intraday → calendar-aware 1-minute completeness
 GET  /api/data/bars            → derived intraday bars (THE shared derivation; read-only)
 POST /api/data/ingest/nse-archive → NSE archive load + adjustment analysis (bearer)
@@ -154,6 +155,24 @@ async def start_intraday_ingest(request: Request, symbols: str | None = None) ->
             {"started": False, "detail": "an ingestion job is already running"}, status_code=409
         )
     return JSONResponse({"started": True}, status_code=202)
+
+
+@router.post("/ingest/intraday-catchup")
+async def start_intraday_catchup(request: Request) -> JSONResponse:
+    """Pull today's closed 1m bars for INTRADAY_CATCHUP_SYMBOLS (bearer, foreground).
+
+    Runs on INTRADAY_CATCHUP_CRON during the session; this is the manual trigger.
+    """
+    blocked = _guard_start(request)
+    if blocked is not None:
+        return blocked
+    runner = _runner(request)
+    if runner.busy:
+        return JSONResponse(
+            {"started": False, "detail": "an ingestion job is already running"}, status_code=409
+        )
+    state = await runner.intraday_catchup()
+    return JSONResponse(state.to_dict(), status_code=200 if state.status == "ok" else 503)
 
 
 @router.get("/coverage/intraday")

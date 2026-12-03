@@ -204,6 +204,18 @@ def create_app(
                 )
             if kite is not None:
 
+                async def _intraday_catchup_job() -> dict[str, Any]:
+                    if sessions.current() is None:
+                        return {"skipped": "kite session expired"}
+                    return (await ingest.intraday_catchup()).to_dict()
+
+                register_job(
+                    scheduler,
+                    _intraday_catchup_job,
+                    CronTrigger.from_crontab(cfg.intraday_catchup_cron, timezone=MARKET_TZ),
+                    job_id="intraday_catchup",
+                )
+
                 async def _ticks_watchdog_job() -> dict[str, Any]:
                     now = clk.now()
                     if sessions.current() is None:
