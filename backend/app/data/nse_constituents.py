@@ -18,17 +18,19 @@ from app.core.config import Settings
 
 log = logging.getLogger(__name__)
 
-# Maps canonical FinTrack index symbol → NSE archive CSV path.
-# Format: "Company Name","Industry","Symbol","Series","ISIN Code"
+# Maps canonical FinTrack index symbol → NSE archive CSV path. Every file follows the
+# ind_<index>list.csv naming; the "...index.csv" spellings all 404.
+# Header: Company Name,Industry,Symbol,Series,ISIN Code
+_BASE = "https://nsearchives.nseindia.com/content/indices"
 _INDEX_URLS: dict[str, str] = {
-    "NSE:NIFTY 50": "https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv",
-    "NSE:NIFTY BANK": "https://nsearchives.nseindia.com/content/indices/ind_niftybankindex.csv",
-    "NSE:NIFTY FIN SERVICE": "https://nsearchives.nseindia.com/content/indices/ind_niftyfinancialservicesindex.csv",
-    "NSE:NIFTY IT": "https://nsearchives.nseindia.com/content/indices/ind_niftyit.csv",
-    "NSE:NIFTY MIDCAP 150": "https://nsearchives.nseindia.com/content/indices/ind_niftymidcap150index.csv",
-    "NSE:NIFTY NEXT 50": "https://nsearchives.nseindia.com/content/indices/ind_niftynext50list.csv",
-    "NSE:NIFTY AUTO": "https://nsearchives.nseindia.com/content/indices/ind_niftyautoindex.csv",
-    "NSE:NIFTY PHARMA": "https://nsearchives.nseindia.com/content/indices/ind_niftypharmaindex.csv",
+    "NSE:NIFTY 50": f"{_BASE}/ind_nifty50list.csv",
+    "NSE:NIFTY BANK": f"{_BASE}/ind_niftybanklist.csv",
+    "NSE:NIFTY FIN SERVICE": f"{_BASE}/ind_niftyfinancelist.csv",
+    "NSE:NIFTY IT": f"{_BASE}/ind_niftyitlist.csv",
+    "NSE:NIFTY MIDCAP 150": f"{_BASE}/ind_niftymidcap150list.csv",
+    "NSE:NIFTY NEXT 50": f"{_BASE}/ind_niftynext50list.csv",
+    "NSE:NIFTY AUTO": f"{_BASE}/ind_niftyautolist.csv",
+    "NSE:NIFTY PHARMA": f"{_BASE}/ind_niftypharmalist.csv",
 }
 
 
