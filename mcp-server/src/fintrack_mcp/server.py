@@ -37,6 +37,32 @@ _FO_UNDERLYING: dict[str, str] = {
 }
 
 
+def _bar_date(bar: dict[str, Any] | None) -> Any:
+    """The IST trading date of a bar. Daily bars are stamped 00:00 IST of their date."""
+    if not bar or bar.get("t") is None:
+        return None
+    return datetime.fromtimestamp(bar["t"], _TZ).date()
+
+
+def _prev_close_before(daily_bars: list[dict[str, Any]], ref_date: Any) -> int | None:
+    """Close of the newest daily session STRICTLY BEFORE ref_date.
+
+    Indexing off the end instead (bars[-2]) is only right when the newest stored bar is
+    the displayed one. A 1d bar is final only the next morning, so mid-session the newest
+    stored bar is already the prior close and bars[-2] silently reports the session before
+    that. Anchoring to the displayed bar's own date is correct for a live tick, a stored
+    1m bar of any age, and the daily-close fallback alike.
+    """
+    if ref_date is None:
+        return None
+    for bar in reversed(daily_bars):
+        day = _bar_date(bar)
+        if day is not None and day < ref_date:
+            close = bar.get("c")
+            return int(close) if close is not None else None
+    return None
+
+
 def _fo_underlying(symbol: str) -> str:
     """Convert NSE:NIFTY BANK → BANKNIFTY, NSE:RELIANCE → RELIANCE."""
     ts = symbol.split(":", 1)[-1] if ":" in symbol else symbol
@@ -175,12 +201,16 @@ async def get_trading_context(
         tf_indicators: dict[str, Any] = {}
         for tf in requested_tfs:
             try:
+                # Ask for the running session's completed bars on intraday timeframes.
+                # The backend ignores this for non-tracked symbols and daily intervals,
+                # and labels whatever it returns, so it is safe to request always.
                 tf_data = await _get(
                     http,
                     "/api/analytics/indicators",
                     symbol=sym,
                     interval=tf,
                     count=50,
+                    provisional="true" if tf != "D" else "false",
                 )
                 # Rows are {t, usable_bars, status, values:{...}} — the indicator
                 # numbers are nested under "values" and carry _paisa/_pct suffixes.
@@ -211,6 +241,12 @@ async def get_trading_context(
                     "latest_benchmark_session": tf_data.get("latest_benchmark_session"),
                     "behind_benchmark": tf_data.get("behind_benchmark"),
                     "status": tf_data.get("status"),
+                    # Provisional means the running session is included; its bars are
+                    # complete but the session is not, so readings can still change.
+                    "provisional": tf_data.get("provisional"),
+                    "basis": tf_data.get("basis"),
+                    "latest_candle_ts": tf_data.get("latest_candle_ts"),
+                    "completed_bars_through": tf_data.get("completed_bars_through"),
                 }
             except Exception as exc:
                 tf_indicators[tf] = {"interval": tf, "error": str(exc)}
@@ -430,10 +466,12 @@ async def get_market_snapshot(
             try:
                 # Use the candle service for OHLC: the indicators endpoint's rows carry
                 # only indicator values under "values", with no close price at all.
-                daily = await _get(http, "/api/data/candles", symbol=sym, interval="D", count=2)
+                daily = await _get(http, "/api/data/candles", symbol=sym, interval="D", count=4)
                 daily_bars = daily.get("bars", [])
-                prev_close = daily_bars[-2].get("c") if len(daily_bars) >= 2 else None
                 daily_latest = daily_bars[-1] if daily_bars else None
+                # Each branch below shows a different price, so each needs the close of the
+                # session before ITS OWN date — resolved per branch, never by end-indexing.
+                prev_close = _prev_close_before(daily_bars, datetime.now(_TZ).date())
 
                 entry: dict[str, Any] = {"symbol": sym}
 
@@ -485,6 +523,9 @@ async def get_market_snapshot(
                 if bar_used:
                     bar_age_s = int(now_ts - (bar_used.get("t") or 0))
                     stale = bar_age_s > 7200  # stale if older than 2 hours
+                    # This 1m bar may be from an earlier session, so compare against the
+                    # close before ITS date, not before today.
+                    bar_prev_close = _prev_close_before(daily_bars, _bar_date(bar_used))
                     entry.update({
                         "last_paisa": bar_used.get("c"),
                         "open_paisa": bar_used.get("o"),
@@ -495,10 +536,10 @@ async def get_market_snapshot(
                         "data_age_seconds": bar_age_s,
                         "interval": "1m",
                         "source": "stored_1m_candle",
-                        "prev_close_paisa": prev_close,
+                        "prev_close_paisa": bar_prev_close,
                         "change_vs_prev_close_bps": (
-                            round((bar_used["c"] - prev_close) * 10000 // prev_close)
-                            if prev_close and bar_used.get("c")
+                            round((bar_used["c"] - bar_prev_close) * 10000 // bar_prev_close)
+                            if bar_prev_close and bar_used.get("c")
                             else None
                         ),
                     })
@@ -509,6 +550,9 @@ async def get_market_snapshot(
                             f"Showing most recent stored bar."
                         )
                 elif daily_latest:
+                    # Here the newest daily bar IS the displayed price, so its own prior
+                    # session is the reference — not the same value as the live branch uses.
+                    latest_prev_close = _prev_close_before(daily_bars, _bar_date(daily_latest))
                     entry.update({
                         "last_paisa": daily_latest.get("c"),
                         "open_paisa": daily_latest.get("o"),
@@ -518,10 +562,10 @@ async def get_market_snapshot(
                         "bar_ts": daily_latest.get("t"),
                         "interval": "D",
                         "source": "stored_daily_close",
-                        "prev_close_paisa": prev_close,
+                        "prev_close_paisa": latest_prev_close,
                         "change_bps": (
-                            round((daily_latest["c"] - prev_close) * 10000 // prev_close)
-                            if prev_close and daily_latest.get("c")
+                            round((daily_latest["c"] - latest_prev_close) * 10000 // latest_prev_close)
+                            if latest_prev_close and daily_latest.get("c")
                             else None
                         ),
                     })

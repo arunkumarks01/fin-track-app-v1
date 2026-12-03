@@ -30,6 +30,10 @@ class Calendar:
     opens: Mapping[date, int]
     intraday_quality: Mapping[date, str]
     not_traded: frozenset[date]
+    # The running session, set only on the provisional path. Its bars are checked for
+    # contiguity like any other day, but it is exempt from the full-session completeness
+    # verdict: that is a judgement about the whole day and cannot be made until it ends.
+    in_progress: date | None = None
 
 
 def segmented_bars(
@@ -44,7 +48,13 @@ def segmented_bars(
         reason = None
         if day not in ordinal:
             reason = "session_calendar_unavailable"
-        elif minutes and calendar.intraday_quality.get(day) != "complete":
+        elif (
+            minutes
+            and day != calendar.in_progress
+            and calendar.intraday_quality.get(day) != "complete"
+        ):
+            # Shortfall is a full-session verdict, so it is withheld while the day runs.
+            # The contiguity and alignment checks below still apply to the running day.
             reason = "intraday_session_" + calendar.intraday_quality.get(day, "unknown")
         elif minutes and (
             any(b.t - a.t != minutes * 60 for a, b in pairwise(items))
@@ -203,8 +213,31 @@ def technical_series(
     return rows
 
 
+async def _running_session_open(conn: Any, symbol: str, day: date) -> int | None:
+    """The instrument's own first stored minute of `day`, i.e. its real session open.
+
+    Read from the data rather than assumed to be 09:15: a muhurat session opens at 18:00,
+    and bar alignment is checked against this value.
+    """
+    first = await conn.fetchval(
+        """SELECT min(ts) FROM app.ohlcv_1m
+           WHERE sid = (SELECT sid FROM app.instrument_ids WHERE symbol = $1)
+             AND ts >= $2 AND ts < $3""",
+        symbol,
+        canonical_daily_ts(day, MARKET_TZ),
+        canonical_daily_ts(day + timedelta(days=1), MARKET_TZ),
+    )
+    return int(first.timestamp()) if first is not None else None
+
+
 async def _calendar(
-    conn: Any, symbol: str, benchmark: str | None, low: date, high: date, minutes: int | None
+    conn: Any,
+    symbol: str,
+    benchmark: str | None,
+    low: date,
+    high: date,
+    minutes: int | None,
+    in_progress: date | None = None,
 ) -> Calendar:
     exchange = symbol.split(":", 1)[0]
     sessions = await conn.fetch(
@@ -256,7 +289,20 @@ async def _calendar(
             high,
         )
     )
-    return Calendar(sorted({r["day"] for r in sessions} | opens.keys()), opens, quality, not_traded)
+    days = {r["day"] for r in sessions} | opens.keys()
+    running: date | None = None
+    if in_progress is not None and minutes:
+        # The running day has no benchmark 1d bar yet (a 1d bar is final only the next
+        # morning) and no exchange_sessions row until the post-close job writes one, so
+        # it is admitted here — for the provisional path alone — using the instrument's
+        # own opening minute. Without a real open, alignment cannot be checked, so the
+        # day is left out rather than admitted on a guess.
+        running_open = await _running_session_open(conn, symbol, in_progress)
+        if running_open is not None:
+            days = days | {in_progress}
+            opens = {**opens, in_progress: running_open}
+            running = in_progress
+    return Calendar(sorted(days), opens, quality, not_traded, running)
 
 
 def _last_closed_bar_boundary(before: datetime, minutes: int) -> datetime:
@@ -328,7 +374,17 @@ async def indicator_report(
     latest_session = None
     if bars:
         low, high = _date(bars[0].t), _date(bars[-1].t)
-        calendar = await _calendar(conn, symbol, benchmark, low, max(high, final_day), minutes)
+        # Only the provisional path names a running session; the finalized path passes
+        # None and so behaves exactly as before.
+        calendar = await _calendar(
+            conn,
+            symbol,
+            benchmark,
+            low,
+            max(high, final_day),
+            minutes,
+            in_progress=local.date() if use_provisional else None,
+        )
         latest_session = calendar.sessions[-1] if calendar.sessions else None
         daily = bars
         if minutes:

@@ -106,6 +106,68 @@ async def test_explicit_dividend_wins_over_any_lookup() -> None:
     assert resolved["source"] == "caller_override"
 
 
+# --- the in-progress session is recognised only on the provisional path ------------
+
+
+def _calendar_with(day: object, quality: str, in_progress: object = None) -> object:
+    from app.analytics.technical import Calendar
+
+    return Calendar(
+        sessions=[day],
+        opens={day: int(_ist(9, 15).timestamp())},
+        intraday_quality={day: quality},
+        not_traded=frozenset(),
+        in_progress=in_progress,
+    )
+
+
+def _five_minute_bars(count: int) -> list[object]:
+    from app.analytics.technical import Bar
+
+    start = int(_ist(9, 15).timestamp())
+    return [Bar(start + i * 300, 100, 110, 90, 105, 10) for i in range(count)]
+
+
+def test_running_session_is_exempt_from_the_full_session_verdict() -> None:
+    """A day still running is incomplete by definition; that is not a data fault.
+
+    Without the exemption every provisional row came back intraday_session_short and no
+    indicator computed, which is what made the opt-in useless.
+    """
+    from app.analytics.technical import segmented_bars
+
+    day = _ist(9, 15).date()
+    bars = _five_minute_bars(6)
+
+    withheld = segmented_bars(bars, _calendar_with(day, "short", in_progress=day), 5)
+    assert [reason for _, reason in withheld] == [None], "the running day must be usable"
+
+    # The same day, not named as in progress, keeps the existing shortfall verdict.
+    judged = segmented_bars(bars, _calendar_with(day, "short"), 5)
+    assert [reason for _, reason in judged] == ["intraday_session_short"]
+
+
+def test_running_session_still_fails_on_a_gap_in_completed_bars() -> None:
+    """The exemption covers the full-session verdict only — completed bars are still
+    validated through the cutoff, so a hole mid-session is still caught."""
+    from app.analytics.technical import segmented_bars
+
+    day = _ist(9, 15).date()
+    bars = _five_minute_bars(6)
+    gapped = bars[:2] + bars[4:]  # a missing 5m bar inside the running session
+
+    out = segmented_bars(gapped, _calendar_with(day, "short", in_progress=day), 5)
+    assert [reason for _, reason in out] == ["intraday_candle_gap"]
+
+
+def test_finalized_path_sees_no_running_session() -> None:
+    """in_progress defaults to None, so the scanner's calendar is unchanged."""
+    from app.analytics.technical import Calendar
+
+    day = _ist(9, 15).date()
+    assert Calendar([day], {}, {}, frozenset()).in_progress is None
+
+
 def test_both_opt_ins_default_to_off() -> None:
     """The scanner and backtests rely on these defaults; flipping either shifts results."""
     import inspect
