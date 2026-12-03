@@ -842,5 +842,56 @@ async def get_data_health(
     )
 
 
+def _run_http() -> None:
+    """Run as a Streamable HTTP MCP server (for Claude.ai / remote clients).
+
+    Runs behind nginx which terminates TLS and proxies to 127.0.0.1:8002.
+    We provide explicit TransportSecuritySettings so the SDK doesn't auto-enable
+    DNS-rebinding protection that would block the proxied public hostname.
+    """
+    import os as _os
+    import uvicorn
+    from mcp.server.streamable_http import TransportSecuritySettings
+
+    bind_host = _os.environ.get("MCP_HOST", "127.0.0.1")
+    port = int(_os.environ.get("MCP_PORT", "8002"))
+    public_host = _os.environ.get("MCP_PUBLIC_HOST", "fintrack.arunkumarks.com")
+
+    # Allow both the public hostname (via nginx proxy) and direct localhost access.
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[
+            f"{public_host}",
+            f"{public_host}:443",
+            "127.0.0.1",
+            "127.0.0.1:*",
+            "localhost",
+            "localhost:*",
+        ],
+        allowed_origins=[
+            f"https://{public_host}",
+            "http://127.0.0.1:*",
+            "http://localhost:*",
+        ],
+    )
+
+    starlette_app = mcp.streamable_http_app(
+        stateless_http=True,
+        transport_security=security,
+        host=bind_host,
+    )
+
+    uvicorn.run(starlette_app, host=bind_host, port=port)
+
+
+def _run_stdio() -> None:
+    """Run as a stdio MCP server (for Claude Desktop)."""
+    mcp.run(transport="stdio")
+
+
 if __name__ == "__main__":
-    mcp.run()
+    import sys as _sys
+    if "--http" in _sys.argv:
+        _run_http()
+    else:
+        _run_stdio()
