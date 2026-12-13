@@ -348,5 +348,19 @@ export async function saveKiteCredentials(apiKey: string, apiSecret: string, tok
     throw new Error(detail ?? `Couldn't save Kite credentials (HTTP ${res.status}).`);
   }
 }
+export async function logoutKite(token: string): Promise<{ remoteInvalidated: boolean }> {
+  const res = await fetch("/api/kite/logout", {
+    method: "POST",
+    cache: "no-store",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    if (res.status === 401) throw new Error("Admin token rejected.");
+    throw new Error(`Couldn't log out of Kite (HTTP ${res.status}).`);
+  }
+  const body: unknown = await res.json();
+  const b = rec(body, "kite logout response");
+  return { remoteInvalidated: typeof b.remote_invalidated === "boolean" && b.remote_invalidated };
+}
 export const fetchIntradayCoverage = async (f: typeof fetch = fetch) =>
   parseIntradayCoverage(await getJson("/api/data/coverage/intraday", f));

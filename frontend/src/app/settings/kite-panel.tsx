@@ -4,7 +4,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { FormEvent } from "react";
 
-import { fetchKiteStatus, fetchLoginUrl, saveKiteCredentials, type KiteState } from "@/lib/admin";
+import {
+  fetchKiteStatus,
+  fetchLoginUrl,
+  logoutKite,
+  saveKiteCredentials,
+  type KiteState,
+} from "@/lib/admin";
 import { formatIstDateTime } from "@/lib/format";
 
 const LABEL: Record<KiteState, { text: string; className: string }> = {
@@ -21,6 +27,9 @@ export function KitePanel() {
     refetchInterval: 30_000,
   });
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [logoutMessage, setLogoutMessage] = useState<string | null>(null);
   const client = useQueryClient();
   const [apiKey, setApiKey] = useState("");
   const [apiSecret, setApiSecret] = useState("");
@@ -54,6 +63,30 @@ export function KitePanel() {
       window.open(await fetchLoginUrl(), "_blank", "noopener");
     } catch {
       setLoginError("Couldn't get a login link from the backend.");
+    }
+  }
+
+  async function logout() {
+    setLogoutError(null);
+    setLogoutMessage(null);
+    const token = adminToken.trim();
+    if (!token) {
+      setLogoutError("Enter the Admin API token above first, then log out.");
+      return;
+    }
+    setLoggingOut(true);
+    try {
+      const { remoteInvalidated } = await logoutKite(token);
+      setLogoutMessage(
+        remoteInvalidated
+          ? "Logged out — the Kite session was also invalidated on Zerodha's side."
+          : "Logged out locally. Zerodha's side couldn't be reached to invalidate it remotely.",
+      );
+      await client.invalidateQueries({ queryKey: ["kite-status"] });
+    } catch (error) {
+      setLogoutError(error instanceof Error ? error.message : "Couldn't log out of Kite.");
+    } finally {
+      setLoggingOut(false);
     }
   }
 
@@ -164,6 +197,32 @@ export function KitePanel() {
       {loginError && (
         <p role="alert" className="text-loss">
           ✕ {loginError}
+        </p>
+      )}
+      {(k.status === "connected" || k.status === "expired") && (
+        <div className="flex flex-wrap items-center gap-3 border-t pt-3">
+          <button
+            type="button"
+            onClick={logout}
+            disabled={loggingOut}
+            className="rounded border border-loss px-3 py-1 text-loss hover:bg-accent disabled:opacity-50"
+          >
+            {loggingOut ? "Logging out…" : "Log out of Kite"}
+          </button>
+          <span className="text-muted-foreground">
+            Uses the Admin API token above. Clears the session here and on Zerodha&apos;s side —
+            useful before switching to a different Zerodha account.
+          </span>
+        </div>
+      )}
+      {logoutMessage && (
+        <p role="status" className="text-gain">
+          {logoutMessage}
+        </p>
+      )}
+      {logoutError && (
+        <p role="alert" className="text-loss">
+          ✕ {logoutError}
         </p>
       )}
     </div>
