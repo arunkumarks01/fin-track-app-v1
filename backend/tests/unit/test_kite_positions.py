@@ -183,3 +183,20 @@ async def test_unparseable_row_is_excluded_not_rounded(make_settings: SettingsFa
     assert bad_row["tradingsymbol"] == "RELIANCE"
     assert bad_row["book"] == "net"
     assert "sub-paisa precision not representable" in bad_row["reason"]
+
+
+async def test_float_noise_past_the_second_decimal_is_rounded_not_excluded(
+    make_settings: SettingsFactory,
+) -> None:
+    """Kite itself serializes some prices with IEEE-754 noise past the 2nd decimal
+    (seen live: 'average_price': 1261.7000000000003). That is noise, not a genuine
+    sub-paisa amount, so it resolves to the clean paisa value instead of being excluded —
+    unlike a real ambiguous amount (test_unparseable_row_is_excluded_not_rounded)."""
+    noisy = {**POSITION_ROW, "average_price": 1261.7000000000003}
+    fake = FakeKiteHTTP()
+    fake.on("GET", "/portfolio/positions", kite_ok({"net": [noisy], "day": []}))
+    client = make_client(make_settings, fake)
+    result = await live_positions(client)
+    assert result["status"] == "ok"
+    assert "unparseable" not in result
+    assert result["net"][0]["average_price_paisa"] == 126170

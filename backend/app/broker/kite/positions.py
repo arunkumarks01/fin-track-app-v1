@@ -7,11 +7,23 @@ show them alongside the paper sandbox without claiming to control them.
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any
 
 from app.broker.kite.client import KiteAuthError, KiteClient, KiteError
 from app.core.money import rupees_to_paisa
+
+_PAISA_NOISE_TOLERANCE = Decimal("0.000001")
+
+
+def _clean_kite_rupees(value: Decimal) -> Decimal:
+    """Kite serializes some prices with trailing IEEE-754 float noise past the 2nd
+    decimal (e.g. Decimal('1261.7000000000003')); a real rupee amount never has more than
+    2 decimals. Round to paisa ONLY when the residual is noise-sized, so a genuinely
+    unrepresentable amount still fails closed in rupees_to_paisa, never silently."""
+    rounded = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
+    return rounded if abs(value - rounded) < _PAISA_NOISE_TOLERANCE else value
+
 
 _IDENTITY_FIELDS = (
     "tradingsymbol",
@@ -67,7 +79,10 @@ def _parse_row(
             row[field] = raw[field]
     for field in money_fields:
         if field in raw:
-            row[f"{field}_paisa"] = rupees_to_paisa(raw[field])
+            value = raw[field]
+            if isinstance(value, Decimal):
+                value = _clean_kite_rupees(value)
+            row[f"{field}_paisa"] = rupees_to_paisa(value)
     for field in int_fields:
         if field in raw:
             value = raw[field]

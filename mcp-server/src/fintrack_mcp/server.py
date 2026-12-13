@@ -356,13 +356,15 @@ async def get_trading_context(
             warnings.append(
                 "No live tick for this symbol. The shown price is from stored candles, "
                 "which hold yesterday's close during market hours (1m bars batch-load "
-                "at 16:40 IST)."
+                "at 16:40 IST; NIFTY 50 and NIFTY BANK are the exception and refresh "
+                "every 5 minutes intraday)."
             )
 
     if is_market_open:
         warnings.append(
             "The indicators in trend/per_timeframe are computed from STORED bars, which "
-            "do not include today's session until the 16:40 IST ingest. Only price "
+            "for most symbols do not include today's session until the 16:40 IST ingest "
+            "(NIFTY 50 / NIFTY BANK refresh every 5 minutes intraday instead). Only price "
             "(from the tick capture) is live."
         )
 
@@ -397,7 +399,19 @@ async def get_trading_context(
             "multi_timeframe": {
                 "agreement": mtf.get("agreement"),
                 "timeframes": mtf.get("timeframes", []),
-                "note": "Bull/bear agreement across intraday and daily timeframes.",
+                "basis": mtf.get("basis"),
+                "note": (
+                    "Bull/bear agreement across intraday and daily timeframes. This section's "
+                    "daily values come from a DIFFERENT engine than per_timeframe['D'] above "
+                    "(the market-analysis report, not /api/analytics/indicators), and may "
+                    "anchor to a different last session: when the official Kite daily close "
+                    "for the latest session is not yet available, this section may fall back "
+                    "to a same-day self-observed bar one session more recent than "
+                    "per_timeframe's strictly-finalized basis. Expect the two sections' daily "
+                    "EMA/RSI to diverge slightly in that case — neither is wrong, they answer "
+                    "'as of which session?' differently. Check each section's own basis/status "
+                    "field rather than assuming they agree."
+                ),
             },
             "structure": {
                 "status": structure.get("status"),
@@ -731,9 +745,12 @@ async def get_live_quote(
                           e.g. 'NSE:RELIANCE,NSE:NIFTY 50'.
         lookback_minutes: How far back to accept a tick (default 120).
 
-    This is the ONLY source of current prices during market hours. FinTrack's 1m and
-    daily candles are batch-ingested at 16:40 IST, so they hold nothing for today while
-    the session runs — use this tool, not get_market_snapshot's candles, for live prices.
+    This is the ONLY source of current prices during market hours. FinTrack's 1m candles
+    batch-load at 16:40 IST after close (NIFTY 50 and NIFTY BANK are the exception: a
+    mid-session catch-up refreshes those two every 5 minutes; every other symbol holds
+    nothing for today until 16:40). Daily (D) candles land later still — only the next
+    morning (~08:30 IST), once Kite's overnight close is final. Use this tool, not
+    get_market_snapshot's candles, for live prices on any symbol.
 
     Ticks flow only while the capture job holds a Kite WebSocket (from ~08:58 IST to the
     close, trading days). Always read `capture_connected` and each quote's
@@ -1199,8 +1216,10 @@ async def get_market_context(
       - Market regime: VIX level and trend, breadth (% stocks above 50-day SMA)
       - FII/DII: Net cash-market flows (from NSE archive — typically published next day)
       - Participant F&O OI: Proprietary, FII, client long/short positions
-      - GIFT Nifty is NOT available — not stored by FinTrack
-      - Global indices are NOT available — not stored by FinTrack
+      - GIFT Nifty is NOT in THIS tool's response, but IS available elsewhere: call
+        get_market_brief for a live GIFT Nifty / India VIX quote (depends on an active
+        Kite session; "unavailable" there means no one is logged into Kite right now).
+      - Other global indices are NOT available anywhere in FinTrack — use an external source.
     """
     warnings: list[str] = []
     missing = ["gift_nifty", "global_indices", "sector_performance", "intraday_fii_dii"]
@@ -1235,7 +1254,9 @@ async def get_market_context(
             warnings.append(f"Participant F&O positioning unavailable: {exc}")
 
     warnings.append(
-        "GIFT Nifty and global indices are NOT stored by FinTrack. Use an external source."
+        "This tool does not include GIFT Nifty or global indices. GIFT Nifty / India VIX "
+        "ARE available from get_market_brief (live, via Kite — needs an active session); "
+        "other global indices are not stored anywhere in FinTrack, use an external source."
     )
     warnings.append(
         "FII/DII cash-market flows (equity segment) are NOT stored. "

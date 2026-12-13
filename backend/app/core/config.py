@@ -204,6 +204,7 @@ class Settings(BaseSettings):
     daily_ingest_cron: str = "30 8 * * mon-sat"  # IST, after next-day finality
     reference_ingest_cron: str = "0 10 * * mon-sat"  # after daily prices and archive
     fo_history_ingest_cron: str = "15 10 * * mon-sat"
+    index_valuation_ingest_cron: str = "20 10 * * mon-sat"  # NSE's trailing div yield for IV/Greeks
     job_history_size: int = Field(default=20, ge=1, le=200)  # runs kept in memory (Admin page)
     chart_max_bars: int = Field(default=5000, ge=100, le=50_000)  # per /api/data/candles page
 
@@ -456,6 +457,7 @@ class Settings(BaseSettings):
         "daily_ingest_cron",
         "reference_ingest_cron",
         "fo_history_ingest_cron",
+        "index_valuation_ingest_cron",
         "intraday_ingest_cron",
         "intraday_catchup_cron",
         "news_fetch_cron",

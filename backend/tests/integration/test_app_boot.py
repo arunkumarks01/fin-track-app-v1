@@ -29,6 +29,7 @@ async def test_boot_migrates_serves_and_restarts_cleanly(db: Any, db_settings: S
                     INTRADAY_INGEST_JOB_ID,
                     "reference_ingest",
                     "fo_history_ingest",
+                    "index_valuation_ingest",
                     "news_fetch",
                 ]
             )

@@ -339,6 +339,12 @@ def create_app(
             )
             register_job(
                 scheduler,
+                ingest.index_valuation_ingest,
+                CronTrigger.from_crontab(cfg.index_valuation_ingest_cron, timezone=MARKET_TZ),
+                job_id="index_valuation_ingest",
+            )
+            register_job(
+                scheduler,
                 ingest.intraday_ingest,
                 CronTrigger.from_crontab(cfg.intraday_ingest_cron, timezone=MARKET_TZ),
                 job_id=INTRADAY_INGEST_JOB_ID,
