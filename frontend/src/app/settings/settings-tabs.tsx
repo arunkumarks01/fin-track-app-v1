@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { useState } from "react";
 
+import { CollapsibleSection } from "@/components/collapsible-section";
 import { TabBar } from "@/components/tab-bar";
 import { HealthPanel } from "../health-panel";
 import { IngestPanel } from "../ingest-panel";
@@ -40,28 +41,6 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       <h2 className="mb-3 text-base font-medium">{title}</h2>
       {children}
     </section>
-  );
-}
-
-// Data pipeline's panels are mostly used one at a time during setup/debugging; collapsed by
-// default (except the one most commonly needed first) keeps the tab scannable.
-function CollapsibleSection({
-  title,
-  defaultOpen = false,
-  children,
-}: {
-  title: string;
-  defaultOpen?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <details
-      className="rounded-xl border bg-card p-4 text-card-foreground shadow-xs"
-      open={defaultOpen}
-    >
-      <summary className="cursor-pointer text-base font-medium">{title}</summary>
-      <div className="mt-3">{children}</div>
-    </details>
   );
 }
 
