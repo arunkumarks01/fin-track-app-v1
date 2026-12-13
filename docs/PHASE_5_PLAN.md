@@ -1,5 +1,12 @@
 # Phase 5 — Paper sandbox + safety (integration sequence)
 
+> **2026-12-11:** Tasks 1, 2 and 4 (auto exits, trailing stops, derivatives margin checks) are
+> built and wired into `app/sandbox/store.py`. Task 3 (live marks) is done differently than
+> written below: MTM is computed inline in `store.py` rather than through a separate
+> `marks.py` module, which was dead code and has been deleted. Task 5 (Telegram approval) is
+> **out of scope** — `UPGRADE_PLAN.md` makes Telegram notification-only, so this app never
+> gates a paper (or real) order's execution on a Telegram response. See `docs/CHANGELOG.md`.
+
 > Status: Starting. Phase 4 (planning + sizing) complete; Phase 5 (execution integration) next.
 > Build order: **auto-exits → trailing stops → live marks → derivatives → Telegram approval.**
 

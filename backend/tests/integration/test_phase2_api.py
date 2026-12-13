@@ -29,7 +29,10 @@ async def test_technical_api_warmup_quality_finality_and_paging(db: Any, test_ds
     await sync_universe(
         db, [UniverseMember(SYMBOL, 101, "equity"), UniverseMember(INDEX, 10, "index")], NOW
     )
-    history = make_daily_candles(Pattern.CHOP, n=260)
+    # Ends exactly on the last final session before NOW (2026-11-20, a Friday) so the
+    # finalized daily view the new freshness check gates on is genuinely current, not
+    # a stale fixture from this fixture's unrelated default start date.
+    history = make_daily_candles(Pattern.CHOP, n=260, start=date(2025, 11, 24))
     await db.executemany(
         """INSERT INTO app.ohlcv_candles (symbol,timeframe,ts,open,high,low,close,volume)
            VALUES ($1,'1d',$2,$3,$4,$5,$6,$7)""",
@@ -199,7 +202,10 @@ async def test_options_api_uses_snapshots_available_as_of_and_preserves_raw_rows
         assert without_model["expiries"][0]["contracts"][0]["greeks"] is None
         latest = (await client.get(path, params={"underlying": "NIFTY"})).json()
         assert latest["status"] == "partial"
-        assert latest["stale"] is True
+        # NOW (Sat 2026-11-21 10:00) is a non-trading day; the latest snapshot (Fri 15:05)
+        # is from the last completed session, so it is not stale merely because the market
+        # is closed over the weekend (FT-21) — "partial" and "stale" are separate concerns.
+        assert latest["stale"] is False
         assert latest["expiries"][0]["pcr_oi"] is None
         assert (await client.get(path, params={"underlying": "ABSENT"})).json()[
             "status"

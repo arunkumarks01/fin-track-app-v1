@@ -68,11 +68,11 @@ class Settings(BaseSettings):
     # forward paper-test: daily signal scanner auto-submits orders for a configured account
     paper_forward_enabled: bool = False
     paper_forward_account_id: int | None = None
-    paper_forward_cron: str = "50 8 * * tue-sat"  # after daily ingest (8:30) + NSE archive load
+    paper_forward_cron: str = "50 8 * * mon-fri"  # after daily ingest (8:30) + NSE archive load
     paper_forward_min_score: int = Field(default=55, ge=0, le=100)
     paper_trailing_stop_bps: int = Field(default=500, ge=0, le=10_000)  # 500 = 5%
     paper_trailing_stop_paisa_min: int = Field(default=5_000, ge=0, le=10**7)  # ₹50 floor
-    paper_intraday_monitor_cron: str = "*/2 9-15 * * tue-sat"  # every 2 min, market hours
+    paper_intraday_monitor_cron: str = "*/2 9-15 * * mon-fri"  # every 2 min, market hours
 
     # Strategy-independent analysis; separate from scanner finality and settings.
     analysis_intraday_days: int = Field(default=14, ge=5, le=30)
@@ -86,6 +86,11 @@ class Settings(BaseSettings):
 
     # --- auth ---
     api_auth_token: SecretStr
+
+    # Notification-only Telegram bot. Both values are server-side; no messages are sent
+    # unless explicitly requested by an authorised action or a configured alert.
+    telegram_bot_token: SecretStr | None = None
+    telegram_chat_id: SecretStr | None = None
 
     # --- database ---
     database_url: SecretStr
@@ -197,8 +202,20 @@ class Settings(BaseSettings):
     # Session D's 1d bar is final from D+1 at this IST time (margin left past the 08:05 seen).
     daily_bar_final_next_day_ist: time = time(8, 15)
     daily_ingest_cron: str = "30 8 * * mon-sat"  # IST, after next-day finality
+    reference_ingest_cron: str = "0 10 * * mon-sat"  # after daily prices and archive
+    fo_history_ingest_cron: str = "15 10 * * mon-sat"
     job_history_size: int = Field(default=20, ge=1, le=200)  # runs kept in memory (Admin page)
     chart_max_bars: int = Field(default=5000, ge=100, le=50_000)  # per /api/data/candles page
+
+    # --- Phase 6 backtesting ---
+    # A missing bhavcopy session for this symbol inside the study period is tolerated only as
+    # a small FRACTION of the study's expected sessions, scaled so a short study (where one
+    # missing day would silently shift entries/exits to the wrong calendar day) still fails
+    # closed, while an isolated gap in a multi-year study is flagged, not fatal. The absolute
+    # ceiling then catches a wrong/delisted symbol, where missing sessions scale with history
+    # length rather than window size.
+    backtest_study_gap_tolerance_pct: float = Field(default=0.5, ge=0.0, le=5.0)
+    backtest_study_gap_tolerance_max: int = Field(default=5, ge=0, le=50)
 
     # --- Phase 2 research analytics ---
     shorts_enabled: bool = False
@@ -208,7 +225,30 @@ class Settings(BaseSettings):
     scoring_scan_enabled: bool = False
     scoring_swing_morning_cron: str = "20 9 * * mon-fri"
     scoring_swing_close_cron: str = "40 15 * * mon-fri"
-    scoring_intraday_cron: str = "0 16 * * mon-fri"
+    scoring_intraday_cron: str = "0 18 * * mon-fri"  # after 16:40 intraday ingestion
+    scoring_live_intraday_enabled: bool = False
+    scoring_live_intraday_cron: str = "2-57/5 9-15 * * mon-fri"
+    # Route newly confirmed/developing scanner signals through the shared Telegram delivery
+    # path (preferences/quiet-hours/dedup/ledger) — UPGRADE_PLAN's Telegram-defaults paragraph.
+    scoring_notify_enabled: bool = False
+
+    # --- BTST (buy-today-sell-tomorrow) ---
+    btst_scan_enabled: bool = False
+    # Earliest a BTST evaluation may run; "tracking from 13:00" (UPGRADE_PLAN) is a floor,
+    # not a guess at when the close-location signal is reliable.
+    btst_eval_after_ist: time = time(13, 0)
+    # Fires repeatedly through the eligible window (continuous candidate ranking, not one
+    # end-of-day snapshot): each run re-evaluates and re-ranks, explaining rank changes
+    # against the immediately preceding scan the same trade day.
+    btst_scan_cron: str = "*/15 13-15 * * mon-fri"
+    # Shortly after the next session's open: a LIVE, provisional premarket/opening check,
+    # explicitly separate from reassess()'s verified-bhavcopy outcome.
+    btst_premarket_cron: str = "16-20 9 * * mon-fri"
+    btst_reassess_cron: str = "30 9 * * mon-fri"  # after the next session's archive is loadable
+    btst_history_years: int = Field(default=5, ge=1, le=15)
+    btst_notify_no_trade: bool = True  # Telegram still summarizes an explicit no-trade scan.
+    # Scenario magnitude when a symbol has no usable historical gap sample to size one from.
+    btst_gap_scenario_default_pct: float = Field(default=1.0, ge=0.0, le=20.0)
 
     analytics_periods: IndicatorPeriods = Field(default_factory=IndicatorPeriods)
     analytics_warmup_bars: int = Field(default=800, ge=0, le=5000)
@@ -239,6 +279,9 @@ class Settings(BaseSettings):
     # Budget on the VPS (58 GB free after retiring v1): 35 GB DB + ~3 GB WAL + ~7 GB one local
     # compressed dump + ~13 GB WAL archive / PITR (D24). Lower it if the disk changes.
     intraday_db_budget_gb: float = Field(default=35.0, gt=0)
+    # Keep recent sessions ingesting after the historical backfill reaches its budget.
+    # This is a separate hard ceiling, not permission to continue deep backfill.
+    intraday_recent_budget_gb: float = Field(default=40.0, gt=0)
     intraday_budget_check_every: int = Field(default=20, ge=1)  # windows between size checks
     intraday_chunk_interval_days: int = Field(default=7, ge=1)
     # windows in flight per round (Kite's 3 req/s limit is still enforced by the limiter)
@@ -250,10 +293,13 @@ class Settings(BaseSettings):
         default_factory=lambda: {"NSE": "NSE:NIFTY 50", "BSE": "BSE:SENSEX"}
     )
     intraday_ingest_cron: str = "40 16 * * mon-fri"  # IST
-    # Mid-session catch-up for a short watchlist, so indicators are not a day behind while
-    # the market is open. Deliberately NOT the whole universe: one Kite historical call per
-    # symbol per cycle against a 3/s limit. The post-close batch still completes the day.
+    # Mid-session catch-up uses the active F&O universe and configured priority symbols.
+    # Kite's historical rate limiter applies to every request.
     intraday_catchup_cron: str = "*/5 9-15 * * mon-fri"  # IST
+    # Opt in after measuring the provider and database load in the deployed environment.
+    intraday_catchup_universe: bool = False
+    intraday_catchup_universe_batch: int = Field(default=80, ge=1, le=250)
+    intraday_catchup_max_seconds: int = Field(default=180, ge=10, le=240)
     intraday_catchup_symbols: list[str] = Field(
         default_factory=lambda: [
             "NSE:NIFTY 50",
@@ -263,6 +309,7 @@ class Settings(BaseSettings):
     # A minute is stored only once it closed this many seconds ago, covering Kite's
     # publishing lag; a partial minute stored now is quarantined by the batch later.
     intraday_catchup_lag_seconds: int = Field(default=120, ge=60, le=900)
+    intraday_live_max_age_seconds: int = Field(default=900, ge=60)
     # 1m bars are final the same evening (re-fetched next morning: identical, 2026-11-19)
     intraday_final_after_ist: time = time(16, 0)
     # per-instrument session calendar (revised DEC-1B): own norm, persistent re-baseline,
@@ -340,7 +387,7 @@ class Settings(BaseSettings):
     # first date the UDiFF file was verified to exist (both formats overlap through mid-2024)
     fo_udiff_from: date = date(2024, 1, 2)
     # the F&O history stops when the database reaches this size (it is the biggest table)
-    fo_db_budget_gb: float = Field(default=35.0, gt=0)
+    fo_db_budget_gb: float = Field(default=40.0, gt=0)
     # bulk.csv / block.csv: the latest session only (captured forward)
     nse_deals_base_url: str = "https://nsearchives.nseindia.com/content/equities"
     # after each daily run (and its NSE archive load), fetch the new days' reference files too
@@ -392,7 +439,7 @@ class Settings(BaseSettings):
         default=["BANKNIFTY", "NIFTY", "FINNIFTY", "MIDCPNIFTY"],
         description="F&O underlying names (as used in NSE bhavcopy) to track 1m OI for",
     )
-    futures_oi_intraday_cron: str = "*/5 9-15 * * tue-sat"
+    futures_oi_intraday_cron: str = "*/5 9-15 * * mon-fri"
 
     # --- cache ---
     cache_max_entries: int = Field(default=10_000, ge=1)
@@ -407,6 +454,8 @@ class Settings(BaseSettings):
     @field_validator(
         "ticks_retention_cron",
         "daily_ingest_cron",
+        "reference_ingest_cron",
+        "fo_history_ingest_cron",
         "intraday_ingest_cron",
         "intraday_catchup_cron",
         "news_fetch_cron",
@@ -416,6 +465,10 @@ class Settings(BaseSettings):
         "scoring_swing_morning_cron",
         "scoring_swing_close_cron",
         "scoring_intraday_cron",
+        "scoring_live_intraday_cron",
+        "btst_scan_cron",
+        "btst_premarket_cron",
+        "btst_reassess_cron",
         "futures_oi_intraday_cron",
     )
     @classmethod
@@ -466,7 +519,14 @@ class Settings(BaseSettings):
     def secret_values(self) -> list[str]:
         """Raw secret strings, registered with the log masker."""
         values = [self.api_auth_token.get_secret_value(), self.database_url.get_secret_value()]
-        for s in (self.kite_api_key, self.kite_api_secret, self.fred_api_key, self.groq_api_key):
+        for s in (
+            self.kite_api_key,
+            self.kite_api_secret,
+            self.fred_api_key,
+            self.groq_api_key,
+            self.telegram_bot_token,
+            self.telegram_chat_id,
+        ):
             if s is not None:
                 values.append(s.get_secret_value())
         return values

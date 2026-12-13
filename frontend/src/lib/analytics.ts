@@ -99,7 +99,41 @@ export function parseIndicatorReport(body: unknown) {
     benchmark: optional(report.benchmark, "benchmark", text),
     latestBenchmarkSession: optional(report.latest_benchmark_session, "benchmark session", day),
     behindBenchmark: optional(report.behind_benchmark, "behind benchmark", bool),
+    freshness:
+      report.freshness == null
+        ? null
+        : (() => {
+            const freshness = record(report.freshness, "freshness");
+            return {
+              stale: bool(freshness.stale, "stale"),
+              expectedSession: day(freshness.expected_session, "expected session"),
+              latestSession: optional(freshness.latest_candle_session, "latest session", day),
+              ageSeconds: optional(freshness.candle_age_seconds, "candle age", natural),
+            };
+          })(),
+    provisional: report.provisional == null ? false : bool(report.provisional, "provisional"),
     rows,
+  };
+}
+
+export type LiquidityAssessment = "good" | "adequate" | "thin" | "unavailable";
+
+function liquidity(value: unknown, field: string) {
+  const row = record(value, field);
+  const assessment = row.assessment;
+  if (
+    assessment !== "good" &&
+    assessment !== "adequate" &&
+    assessment !== "thin" &&
+    assessment !== "unavailable"
+  ) {
+    fail(`${field} assessment`);
+  }
+  return {
+    spreadBps: optional(row.spread_bps, `${field} spread`, number),
+    oi: optional(row.oi, `${field} oi`, natural),
+    volume: optional(row.volume, `${field} volume`, natural),
+    assessment: assessment as LiquidityAssessment,
   };
 }
 
@@ -116,7 +150,9 @@ function contract(value: unknown) {
     ask: optional(row.ask_paisa, "ask", natural),
     oi: optional(row.oi, "open interest", natural),
     volume: optional(row.volume, "volume", natural),
+    liquidity: liquidity(row.liquidity, "liquidity"),
     oiChange: optional(row.oi_change, "open interest change", integer),
+    intradayOiChange: optional(row.intraday_oi_change, "intraday open interest change", integer),
     pattern: optional(row.oi_premium_pattern, "open interest pattern", text),
     iv: optional(row.iv_pct, "implied volatility", number),
     reason: optional(row.unavailable_reason, "model status", text),
@@ -181,6 +217,16 @@ export function parseOptionReport(body: unknown) {
     future: optional(report.near_future_paisa, "near future", natural),
     futureExpiry: optional(report.near_future_expiry, "future expiry", day),
     previousAsOf: optional(report.oi_comparison_snapshot_at, "comparison time", instant),
+    intradayPreviousAsOf: optional(
+      report.intraday_oi_comparison_snapshot_at,
+      "intraday comparison time",
+      instant,
+    ),
+    intradayComparisonStale: optional(
+      report.intraday_oi_comparison_stale,
+      "intraday comparison stale",
+      bool,
+    ),
     rateBps: optional(report.rate_bps, "rate", integer),
     dividendBps: optional(report.dividend_bps, "dividend", natural),
     rank: {
@@ -218,6 +264,9 @@ export async function fetchIndicators(
   fetcher: typeof fetch = fetch,
 ) {
   const query = new URLSearchParams({ symbol, interval, count: "90" });
+  // Intraday reports include completed bars from the running session. The server
+  // excludes the forming candle and labels the session provisional.
+  if (interval !== "D" && interval !== "W") query.set("provisional", "true");
   const report = parseIndicatorReport(
     await get(`/api/analytics/indicators?${query}`, signal, fetcher),
   );

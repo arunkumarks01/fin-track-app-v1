@@ -2,17 +2,16 @@
 
 import {
   CandlestickChart,
-  BookOpen,
-  BriefcaseBusiness,
-  ChartNoAxesCombined,
   ChevronsLeft,
   ChevronsRight,
   Gauge,
   GraduationCap,
   LayoutDashboard,
   LineChart,
-  ShieldCheck,
   ListFilter,
+  Moon,
+  Settings,
+  Wallet,
   Workflow,
 } from "lucide-react";
 import Link from "next/link";
@@ -33,21 +32,42 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 
+type NavItem = { href: string; label: string; icon: typeof LayoutDashboard };
+
 // Only pages that exist. New items appear when their phase lands — never placeholders.
-const NAV = [
-  { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/stocks", label: "Stocks", icon: LineChart },
-  { href: "/charts", label: "Charts", icon: CandlestickChart },
-  { href: "/market-analysis", label: "Market analysis", icon: ChartNoAxesCombined },
-  { href: "/options", label: "Options", icon: Workflow },
-  { href: "/candidates", label: "Candidates", icon: ListFilter },
-  { href: "/paper", label: "Paper trading", icon: BookOpen },
-  { href: "/portfolios", label: "Portfolios", icon: BriefcaseBusiness },
-  { href: "/backtest", label: "Backtest results", icon: ChartNoAxesCombined },
-  { href: "/backtest/report", label: "Backtest report", icon: Gauge },
-  { href: "/learn", label: "Learn", icon: GraduationCap },
+const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
+  {
+    label: "Markets",
+    items: [
+      { href: "/", label: "Dashboard", icon: LayoutDashboard },
+      { href: "/stocks", label: "Stocks", icon: LineChart },
+      { href: "/charts", label: "Charts", icon: CandlestickChart },
+    ],
+  },
+  {
+    label: "Opportunities",
+    items: [
+      { href: "/candidates", label: "Candidates", icon: ListFilter },
+      { href: "/btst", label: "BTST", icon: Moon },
+      { href: "/options", label: "Options", icon: Workflow },
+    ],
+  },
+  {
+    label: "Trading",
+    items: [{ href: "/positions", label: "Positions", icon: Wallet }],
+  },
+  {
+    label: "Research",
+    items: [
+      { href: "/backtest", label: "Backtest", icon: Gauge },
+      { href: "/learn", label: "Learn", icon: GraduationCap },
+    ],
+  },
+  {
+    label: "Settings",
+    items: [{ href: "/settings", label: "Settings", icon: Settings }],
+  },
 ];
-const SYSTEM = [{ href: "/admin", label: "Admin · Health", icon: ShieldCheck }];
 
 function isActive(path: string, href: string): boolean {
   return href === "/" ? path === "/" : path === href || path.startsWith(`${href}/`);
@@ -73,7 +93,7 @@ function CollapseButton() {
 
 export function AppSidebar() {
   const path = usePathname();
-  const items = (list: typeof NAV) =>
+  const items = (list: NavItem[]) =>
     list.map((n) => (
       <SidebarMenuItem key={n.href}>
         <SidebarMenuButton asChild isActive={isActive(path, n.href)} tooltip={n.label}>
@@ -104,18 +124,14 @@ export function AppSidebar() {
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel>Menu</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>{items(NAV)}</SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-        <SidebarGroup>
-          <SidebarGroupLabel>System</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>{items(SYSTEM)}</SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+        {NAV_GROUPS.map((group) => (
+          <SidebarGroup key={group.label}>
+            <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>{items(group.items)}</SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        ))}
       </SidebarContent>
       <SidebarFooter>
         <p className="px-2 text-sm text-sidebar-foreground/60 group-data-[collapsible=icon]:hidden">

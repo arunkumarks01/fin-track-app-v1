@@ -239,6 +239,30 @@ class KiteClient:
             raise KiteRequestError("quote: data is not a mapping")
         return data
 
+    async def positions(self) -> dict[str, list[dict[str, Any]]]:
+        """The real broker account's open net and day positions. Read-only — this app never
+        places or modifies a live order (PAPER_MODE=true). Prices are exact Decimals."""
+        resp = await self._get("/portfolio/positions", self.default_limiter)
+        try:
+            data = resp.json(parse_float=Decimal)["data"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise KiteRequestError("positions: unexpected response shape") from exc
+        if not isinstance(data, dict) or "net" not in data or "day" not in data:
+            raise KiteRequestError("positions: data missing net/day")
+        return data
+
+    async def holdings(self) -> list[dict[str, Any]]:
+        """The real broker account's long-term equity holdings. Read-only; prices are exact
+        Decimals."""
+        resp = await self._get("/portfolio/holdings", self.default_limiter)
+        try:
+            data = resp.json(parse_float=Decimal)["data"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise KiteRequestError("holdings: unexpected response shape") from exc
+        if not isinstance(data, list):
+            raise KiteRequestError("holdings: data is not a list")
+        return data
+
 
 def _error_type(resp: httpx.Response) -> str:
     try:

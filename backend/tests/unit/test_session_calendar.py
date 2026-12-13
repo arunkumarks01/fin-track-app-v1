@@ -96,3 +96,13 @@ def test_a_step_back_up_is_also_a_new_normal() -> None:
     """SEBI 15 Oct 2026 (from 2026-12-07): CTS for CAS stocks returns to 15:30, 360 → 375."""
     counts = [375] * 30 + [360] * 40 + [375] * 20
     assert instrument_norms(counts, RULES) == [375] * 30 + [360] * 40 + [375] * 20
+
+
+def test_three_consecutive_longer_sessions_rebase_from_first_day() -> None:
+    counts = [375] * 30 + [360] * 40 + [375] * 4
+    assert instrument_norms(counts, RULES) == [375] * 30 + [360] * 40 + [375] * 4
+
+
+def test_two_longer_sessions_remain_excess() -> None:
+    counts = [360] * 30 + [375] * 2
+    assert instrument_norms(counts, RULES)[-2:] == [360, 360]

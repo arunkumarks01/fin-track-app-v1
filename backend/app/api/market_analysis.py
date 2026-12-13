@@ -155,6 +155,12 @@ async def run_analysis(request: Request, body: AnalysisInput) -> Any:
             report["volume_context"] = volume_context(
                 report["chart"], instrument["kind"], report["interval"], as_of
             )
+            if report["freshness"].get("bars_stale"):
+                for section in (report["structure"], report["volume_context"]):
+                    section["status"] = "unavailable"
+                    section["reason"] = (
+                        "Current intraday candles are stale; values describe historical data only."
+                    )
             report["chart"] = report["chart"][-cfg.analysis_chart_bars :]
             report["strategy_signals"] = await asyncio.to_thread(
                 daily_signals, comparison_rows, as_of, cfg

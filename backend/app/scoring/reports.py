@@ -10,6 +10,7 @@ from app.analytics.chain import option_report
 from app.analytics.technical import indicator_report
 from app.core.config import Settings
 from app.core.tradingdate import MARKET_TZ
+from app.data.extract_daily import last_completed_session, last_final_daily_session
 from app.risk.report import attach_plans
 from app.scoring.calibration import conviction, model_key
 from app.scoring.contracts import futures_candidate, option_candidate
@@ -99,6 +100,7 @@ async def candidate_report(
         min(2, settings.analytics_max_result_bars),
         settings,
         include_scoring_inputs=True,
+        provisional=mode == "intraday",
     )
     rows = market["rows"]
     latest = rows[-1] if rows else None
@@ -112,7 +114,23 @@ async def candidate_report(
     current, previous = context(latest, settings), context(prior, settings)
     if mode == "intraday" and prior is None:
         current["close_change_paisa"] = None
-    usable = bool(latest and latest["values"] is not None and not market["behind_benchmark"])
+    latest_date = datetime.fromtimestamp(latest["t"], MARKET_TZ).date() if latest else None
+    expected_date = (
+        last_final_daily_session(as_of, settings.daily_bar_final_next_day_ist)
+        if mode == "swing"
+        else last_completed_session(as_of, settings.intraday_final_after_ist)
+    )
+    stale_source = (
+        latest_date is None
+        or latest_date < expected_date
+        or market.get("freshness", {}).get("stale", False)
+    )
+    usable = bool(
+        latest
+        and latest["values"] is not None
+        and not market["behind_benchmark"]
+        and not stale_source
+    )
     if not usable:
         current, previous = {}, {}
     custom = [
@@ -125,6 +143,10 @@ async def candidate_report(
         for strategy in (*BUILT_INS, *custom)
         if strategy.mode == mode
     ]
+    from app.scoring.rules import scan_status
+
+    for evaluation in evaluations:
+        evaluation["scan_status"] = scan_status(evaluation)
     ticker = symbol.split(":", 1)[1]
     underlying = "NIFTY" if ticker == "NIFTY 50" else ticker
     nse = symbol.startswith("NSE:")
@@ -248,7 +270,13 @@ async def candidate_report(
         "latest_bar": latest["t"] if latest else None,
         "previous_bar": prior["t"] if prior else None,
         "latest_benchmark_session": market["latest_benchmark_session"],
-        "data_status": "behind_benchmark" if market["behind_benchmark"] else market["status"],
+        "data_status": (
+            "stale_source"
+            if stale_source
+            else "behind_benchmark"
+            if market["behind_benchmark"]
+            else market["status"]
+        ),
         "fundamentals": fundamentals_dict,
         "evaluations": evaluations,
         # Internal keys stripped at the API boundary:

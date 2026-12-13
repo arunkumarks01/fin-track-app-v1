@@ -192,14 +192,15 @@ def build_report(
     # quote is seconds old. A stale candle series must not mark a verified quote stale.
     bars_stale = bool(
         request.as_of is None
+        and interval == "5m"
         and regular_window
         and (age is None or age > settings.analysis_stale_seconds)
     )
     if bars_stale:
         status = "partial" if latest else "unavailable"
         limitations.append(
-            "Indicators are computed through the last stored candle, not the running "
-            "session; intraday bars are ingested in one batch after the close."
+            "Intraday candles are stale or unavailable; a current technical assessment "
+            "cannot be made. Historical readings remain available as evidence."
         )
     quote_age: int | None = None
     quote_stale = False
@@ -220,6 +221,7 @@ def build_report(
     # With no quote the candles are the only price, so their staleness governs.
     delayed = quote_stale if quote is not None else bars_stale
     if delayed and quote is None:
+        status = "partial" if latest else "unavailable"
         limitations.append(
             "Live price freshness is not verified; "
             "do not treat the displayed close as a current quote."
@@ -233,6 +235,9 @@ def build_report(
             "Check the Kite connection and refresh. "
             "Wait for current data before assessing direction."
         )
+    elif bars_stale:
+        headline = "Intraday assessment unavailable — candles are stale"
+        action = "Wait for current completed candles and refresh the analysis."
     else:
         headline = (
             f"{interval} trend: {trend}"
@@ -288,6 +293,7 @@ def build_report(
             # the close. Reporting a single "age" conflated them.
             "age_seconds": age,
             "bars_age_seconds": age,
+            "bars_stale": bars_stale,
             "quote_age_seconds": quote_age,
             "quote_timestamp": quote.get("broker_timestamp") if quote else None,
             "last_trade_at": quote.get("last_trade_at") if quote else None,
@@ -295,8 +301,10 @@ def build_report(
             "session_schedule": "regular_hours_assumed; special sessions not verified",
         },
         "trend": {
-            "direction": trend,
-            "basis": "usable closed candles only",
+            "direction": "unavailable" if bars_stale else trend,
+            "basis": "historical readings only; current candles stale"
+            if bars_stale
+            else "usable closed candles only",
             "latest_closed_at": segment[-1].t if segment else None,
             "values": values,
         },

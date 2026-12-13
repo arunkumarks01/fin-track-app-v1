@@ -101,6 +101,7 @@
     "contracts": [
       {
         "ask_paisa": 3595,
+        "bid_ask_spread_paisa": 2,
         "bid_paisa": 3593,
         "greeks": {
           "delta": 0.5917849425,
@@ -110,6 +111,12 @@
           "vega_paisa_per_vol_point": 111.2087312422
         },
         "iv_pct": 25.0012003145,
+        "liquidity": {
+          "assessment": "thin",
+          "oi": 100,
+          "spread_bps": 5.6,
+          "volume": 50
+        },
         "midpoint_twice_paisa": 7188,
         "oi": 100,
         "oi_change": 5,
@@ -123,6 +130,7 @@
       },
       {
         "ask_paisa": 3061,
+        "bid_ask_spread_paisa": 2,
         "bid_paisa": 3059,
         "greeks": {
           "delta": 0.536676542,
@@ -132,6 +140,12 @@
           "vega_paisa_per_vol_point": 113.7842406729
         },
         "iv_pct": 24.999262004,
+        "liquidity": {
+          "assessment": "thin",
+          "oi": 101,
+          "spread_bps": 6.5,
+          "volume": 50
+        },
         "midpoint_twice_paisa": 6120,
         "oi": 101,
         "oi_change": 5,
@@ -145,6 +159,7 @@
       },
       {
         "ask_paisa": 2583,
+        "bid_ask_spread_paisa": 2,
         "bid_paisa": 2581,
         "greeks": {
           "delta": 0.4814033824,
@@ -154,6 +169,12 @@
           "vega_paisa_per_vol_point": 114.1602780579
         },
         "iv_pct": 25.0036149573,
+        "liquidity": {
+          "assessment": "thin",
+          "oi": 102,
+          "spread_bps": 7.7,
+          "volume": 50
+        },
         "midpoint_twice_paisa": 5164,
         "oi": 102,
         "oi_change": 5,
@@ -167,6 +188,7 @@
       },
       {
         "ask_paisa": 2190,
+        "bid_ask_spread_paisa": 2,
         "bid_paisa": 2188,
         "greeks": {
           "delta": -0.4073903031,
@@ -176,6 +198,12 @@
           "vega_paisa_per_vol_point": 111.2085188375
         },
         "iv_pct": 24.999935249,
+        "liquidity": {
+          "assessment": "thin",
+          "oi": 100,
+          "spread_bps": 9.1,
+          "volume": 50
+        },
         "midpoint_twice_paisa": 4378,
         "oi": 100,
         "oi_change": 5,
@@ -189,6 +217,7 @@
       },
       {
         "ask_paisa": 2651,
+        "bid_ask_spread_paisa": 2,
         "bid_paisa": 2649,
         "greeks": {
           "delta": -0.4625012137,
@@ -198,6 +227,12 @@
           "vega_paisa_per_vol_point": 113.7842229302
         },
         "iv_pct": 24.9973169255,
+        "liquidity": {
+          "assessment": "thin",
+          "oi": 101,
+          "spread_bps": 7.5,
+          "volume": 50
+        },
         "midpoint_twice_paisa": 5300,
         "oi": 101,
         "oi_change": 5,
@@ -211,6 +246,7 @@
       },
       {
         "ask_paisa": 3168,
+        "bid_ask_spread_paisa": 2,
         "bid_paisa": 3166,
         "greeks": {
           "delta": -0.5177799798,
@@ -220,6 +256,12 @@
           "vega_paisa_per_vol_point": 114.1602133831
         },
         "iv_pct": 25.0009699706,
+        "liquidity": {
+          "assessment": "thin",
+          "oi": 102,
+          "spread_bps": 6.3,
+          "volume": 50
+        },
         "midpoint_twice_paisa": 6334,
         "oi": 102,
         "oi_change": 5,

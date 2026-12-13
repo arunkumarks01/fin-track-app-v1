@@ -9,12 +9,15 @@ POST /api/kite/logout     → bearer-protected (middleware); clears local + remo
 from __future__ import annotations
 
 import html
+import json
 import logging
 import secrets
 from datetime import datetime
 
-from fastapi import APIRouter, Request
+from apscheduler.triggers.cron import CronTrigger
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from app.broker.kite.auth import (
     KiteLoginError,
@@ -23,8 +26,13 @@ from app.broker.kite.auth import (
     invalidate_remote,
     login_url,
 )
+from app.broker.kite.client import KiteClient
+from app.broker.kite.position_monitor import enrich_positions
+from app.broker.kite.positions import live_holdings, live_positions
 from app.broker.kite.session import SessionStore
 from app.core.config import Settings
+from app.core.logging import SECRETS
+from app.core.scheduler import register_job
 from app.core.tradingdate import MARKET_TZ
 
 log = logging.getLogger(__name__)
@@ -33,6 +41,82 @@ router = APIRouter(prefix="/api/kite")
 
 STATE_TTL_SECONDS = 600
 _STATE_KEY = "kite:login_state:"
+
+
+class KiteCredentialsInput(BaseModel):
+    api_key: SecretStr = Field(min_length=1, max_length=128)
+    api_secret: SecretStr = Field(min_length=1, max_length=256)
+
+
+@router.get("/credentials")
+async def kite_credentials_status(request: Request) -> JSONResponse:
+    configured = _settings(request).kite_configured
+    return JSONResponse({"configured": configured})
+
+
+@router.post("/credentials")
+async def save_kite_credentials(body: KiteCredentialsInput, request: Request) -> JSONResponse:
+    current: Settings = _settings(request)
+    api_key = body.api_key.get_secret_value().strip()
+    api_secret = body.api_secret.get_secret_value().strip()
+    if not api_key or not api_secret:
+        return JSONResponse({"detail": "API key and secret cannot be blank"}, 422)
+    runner = request.app.state.ingest
+    if runner.active:
+        return JSONResponse({"detail": "Wait for the active ingestion job to finish"}, 409)
+
+    payload = json.dumps({"key": api_key, "secret": api_secret}, separators=(",", ":"))
+    cipher_key = current.api_auth_token.get_secret_value()
+    async with request.app.state.pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO app.kite_credentials(singleton,ciphertext)
+               VALUES (true,pgp_sym_encrypt($1,$2))
+               ON CONFLICT (singleton) DO UPDATE
+               SET ciphertext=EXCLUDED.ciphertext, updated_at=now()""",
+            payload,
+            cipher_key,
+        )
+
+    updated = current.model_copy(
+        update={
+            "kite_api_key": SecretStr(api_key),
+            "kite_api_secret": SecretStr(api_secret),
+        }
+    )
+    request.app.state.settings = updated
+    SECRETS.register(updated.secret_values())
+    kite = getattr(request.app.state, "analysis_kite", None)
+    if kite is None:
+        kite = KiteClient(
+            request.app.state.http,
+            updated,
+            _sessions(request),
+            request.app.state.clock,
+        )
+        request.app.state.analysis_kite = kite
+        register_job(
+            request.app.state.scheduler,
+            request.app.state.job_services["ticks_capture"],
+            CronTrigger.from_crontab(updated.ticks_capture_cron, timezone=MARKET_TZ),
+            job_id="ticks_capture",
+        )
+        register_job(
+            request.app.state.scheduler,
+            request.app.state.job_services["option_chain"],
+            CronTrigger.from_crontab(updated.chain_cron, timezone=MARKET_TZ),
+            job_id="option_chain",
+        )
+    else:
+        kite._s = updated
+        kite._api_key = api_key
+    runner._client = kite
+    for name in ("ingest", "capture", "chain"):
+        service = getattr(request.app.state, name, None)
+        if service is not None:
+            service._s = updated
+    request.app.state.chain._client = kite
+    await _sessions(request).invalidate("Kite credentials changed; log in again")
+    return JSONResponse({"configured": True, "login_required": True})
 
 
 def _settings(request: Request) -> Settings:
@@ -117,6 +201,109 @@ async def callback(
             request.app.state.ingest.start_service("ticks_capture", service)
     expires = session.expires_at.astimezone(MARKET_TZ).strftime("%d %b %H:%M IST")
     return _page("Kite connected", f"Logged in as {session.user_id}. Expires {expires}.", True, 200)
+
+
+@router.get("/positions")
+async def kite_positions(request: Request) -> JSONResponse:
+    """Read-only: the real Kite account's open net and day positions.
+
+    FinTrack never places or modifies a live order (PAPER_MODE=true); this only observes
+    positions the user already manages directly in Kite. Each position is additionally
+    enriched with any recorded thesis/stop/target, a best-effort match against a FinTrack
+    signal, a risk state (normal/warning/breach) and a risk scenario — never fabricated:
+    missing inputs leave the corresponding field absent or explicitly `unavailable`.
+    """
+    kite = getattr(request.app.state, "analysis_kite", None)
+    result = await live_positions(kite)
+    result["generated_at"] = request.app.state.clock.now().isoformat()
+    if result["net"] or result["day"]:
+        async with request.app.state.pool.acquire() as conn:
+            now = request.app.state.clock.now()
+            settings = _settings(request)
+            net = await enrich_positions(conn, settings, result["net"], now)
+            day = await enrich_positions(conn, settings, result["day"], now)
+            result["net"] = net["positions"]
+            result["day"] = day["positions"]
+            result["risk_summary"] = net["summary"]
+    return JSONResponse(result)
+
+
+class PositionPlanInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    exchange: str = Field(min_length=1, max_length=20)
+    tradingsymbol: str = Field(min_length=1, max_length=40)
+    thesis: str | None = Field(default=None, min_length=1, max_length=1000)
+    stop_paisa: int | None = Field(default=None, gt=0)
+    target_paisa: int | None = Field(default=None, gt=0)
+
+
+@router.get("/positions/plans")
+async def list_position_plans(request: Request) -> JSONResponse:
+    """All recorded real-position thesis/stop/target notes, for the editing UI."""
+    async with request.app.state.pool.acquire() as conn:
+        rows = await conn.fetch(
+            """SELECT exchange, tradingsymbol, thesis, stop_paisa, target_paisa,
+                      created_at, updated_at
+               FROM app.kite_position_plans ORDER BY updated_at DESC"""
+        )
+    return JSONResponse(
+        {
+            "plans": [
+                {
+                    "exchange": r["exchange"],
+                    "tradingsymbol": r["tradingsymbol"],
+                    "thesis": r["thesis"],
+                    "stopPaisa": r["stop_paisa"],
+                    "targetPaisa": r["target_paisa"],
+                    "updatedAt": r["updated_at"].isoformat(),
+                }
+                for r in rows
+            ]
+        }
+    )
+
+
+@router.put("/positions/plan")
+async def save_position_plan(body: PositionPlanInput, request: Request) -> JSONResponse:
+    """Record (or clear) a manual thesis/stop/target for one real position. Bearer-protected."""
+    if body.thesis is None and body.stop_paisa is None and body.target_paisa is None:
+        raise HTTPException(422, detail="Provide at least one of thesis, stop_paisa, target_paisa")
+    async with request.app.state.pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """INSERT INTO app.kite_position_plans
+                   (exchange, tradingsymbol, thesis, stop_paisa, target_paisa)
+               VALUES ($1, $2, $3, $4, $5)
+               ON CONFLICT (exchange, tradingsymbol) DO UPDATE
+                 SET thesis = $3, stop_paisa = $4, target_paisa = $5, updated_at = now()
+               RETURNING exchange, tradingsymbol, thesis, stop_paisa, target_paisa, updated_at""",
+            body.exchange,
+            body.tradingsymbol,
+            body.thesis,
+            body.stop_paisa,
+            body.target_paisa,
+        )
+    if row is None:
+        raise HTTPException(500, detail="Position plan save failed")
+    return JSONResponse(
+        {
+            "exchange": row["exchange"],
+            "tradingsymbol": row["tradingsymbol"],
+            "thesis": row["thesis"],
+            "stopPaisa": row["stop_paisa"],
+            "targetPaisa": row["target_paisa"],
+            "updatedAt": row["updated_at"].isoformat(),
+        }
+    )
+
+
+@router.get("/holdings")
+async def kite_holdings(request: Request) -> JSONResponse:
+    """Read-only: the real Kite account's long-term equity holdings."""
+    kite = getattr(request.app.state, "analysis_kite", None)
+    result = await live_holdings(kite)
+    result["generated_at"] = request.app.state.clock.now().isoformat()
+    return JSONResponse(result)
 
 
 @router.get("/status")

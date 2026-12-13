@@ -175,11 +175,14 @@ async def test_end_to_end_ingest_reaches_green_gate(db: Any, test_dsn: str) -> N
 
             cov = (await c.get("/api/data/coverage")).json()
             assert cov["passed"] is True, cov["failures"]
+            assert cov["market_current"] is True
+            assert cov["ready_for_signals"] is True
             assert cov["summary"] == {
                 "symbols": 9,
                 "sufficient": 9,
                 "sufficient_pct": 100.0,
                 "scorable": 9,
+                "current": 9,
                 "stale": 0,
                 "clean_bars": 9 * N_BARS,
                 "quarantined": 0,

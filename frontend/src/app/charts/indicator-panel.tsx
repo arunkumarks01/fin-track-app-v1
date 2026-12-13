@@ -83,6 +83,7 @@ function indicatorValue(key: string, value: number | null | undefined) {
 }
 
 function statusText(status: string) {
+  if (status === "stale_source") return "Candle data is stale; intraday readings are not current.";
   if (status === "warming_up") return "Some readings are still warming up.";
   if (status === "no_usable_bars") return "No usable finalized candles.";
   if (status === "session_calendar_unavailable" || status === "session_open_unavailable") {
@@ -165,6 +166,8 @@ export function IndicatorPanel({
     enabled,
     retry: retryAnalytics,
     staleTime: 30_000,
+    refetchInterval: interval === "D" ? false : 30_000,
+    refetchIntervalInBackground: false,
   });
   const row = report.data?.rows.at(-1);
   const values = row?.values;
@@ -241,6 +244,7 @@ export function IndicatorPanel({
             ))}
           </dl>
           <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            {report.data.provisional && <span>Includes completed intraday bars</span>}
             {row && (
               <span>
                 As of{" "}
@@ -251,6 +255,9 @@ export function IndicatorPanel({
               </span>
             )}
             {status && <span className="text-warn">{status}</span>}
+            {report.data.freshness?.stale && report.data.status !== "stale_source" && (
+              <span className="text-warn">Candle data is stale; readings are not current.</span>
+            )}
             {report.data.behindBenchmark && (
               <span className="text-warn">
                 Behind benchmark session {report.data.latestBenchmarkSession}.

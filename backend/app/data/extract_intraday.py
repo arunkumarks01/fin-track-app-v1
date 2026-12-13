@@ -73,6 +73,7 @@ class IntradayReport:
     stopped_reason: str | None = None
     db_size_gb: float | None = None
     budget_gb: float = 0.0
+    historical_paused: bool = False
     deepest_common_date: date | None = None  # every non-floored symbol reaches back to here
 
     def totals(self) -> dict[str, Any]:
@@ -85,6 +86,7 @@ class IntradayReport:
             "errors": len(self.errors),
             "db_size_gb": self.db_size_gb,
             "budget_gb": self.budget_gb,
+            "historical_paused": self.historical_paused,
             "deepest_common_date": self.deepest_common_date
             and self.deepest_common_date.isoformat(),
         }
@@ -101,12 +103,16 @@ async def db_size_gb(conn: Any) -> float:
     return float(await conn.fetchval("SELECT pg_database_size(current_database())")) / GiB
 
 
-async def _check_budget(conn: Any, report: IntradayReport, settings: Settings) -> None:
+async def _check_budget(
+    conn: Any, report: IntradayReport, settings: Settings, *, recent: bool = False
+) -> None:
     report.db_size_gb = round(await db_size_gb(conn), 3)
-    if report.db_size_gb >= settings.intraday_db_budget_gb:
+    ceiling = settings.intraday_recent_budget_gb if recent else settings.intraday_db_budget_gb
+    if report.db_size_gb >= ceiling:
         raise BudgetExceeded(
             f"disk budget reached: database {report.db_size_gb:.2f} GB ≥ "
-            f"{settings.intraday_db_budget_gb:.2f} GB (INTRADAY_DB_BUDGET_GB)"
+            f"{ceiling:.2f} GB "
+            f"({'INTRADAY_RECENT_BUDGET_GB' if recent else 'INTRADAY_DB_BUDGET_GB'})"
         )
 
 
@@ -341,11 +347,11 @@ async def run_intraday_catchup(
     settings: Settings,
     clock: Clock,
 ) -> dict[str, Any]:
-    """Pull TODAY's closed 1-minute bars for the tracked symbols, during the session.
+    """Pull today's closed 1-minute bars, with configured priority symbols first.
 
     `run_intraday_backfill` deliberately stops at the last completed session, so until the
     post-close batch runs there are no bars for today at all and every indicator reads a day
-    behind. This job narrows that gap for a short watchlist without touching the backfill's
+    behind. This job narrows that gap without touching the backfill's
     contract: bars stay Kite-native, and it stores a minute only once that minute has closed
     and Kite has had time to publish it. Storing a half-filled minute would be permanent
     damage — the batch would re-fetch it, see different values, and quarantine it as
@@ -356,7 +362,7 @@ async def run_intraday_catchup(
     if local.weekday() >= 5:
         return {"skipped": "weekend"}
     tracked = settings.intraday_catchup_symbols
-    if not tracked:
+    if not tracked and not settings.intraday_catchup_universe:
         return {"skipped": "INTRADAY_CATCHUP_SYMBOLS is empty"}
 
     today = local.date()
@@ -365,15 +371,39 @@ async def run_intraday_catchup(
     )
 
     async with pool.acquire() as conn:
-        members = await _load_members(conn, list(tracked), True)
+        report = IntradayReport(started_at=now)
+        try:
+            await _check_budget(conn, report, settings, recent=True)
+        except BudgetExceeded as exc:
+            return {"skipped": str(exc), "db_size_gb": report.db_size_gb}
+        symbols = None if settings.intraday_catchup_universe else list(tracked)
+        members = await _load_members(conn, symbols, True)
     if not members:
-        return {"skipped": "no tracked symbol is an active universe member"}
+        return {"skipped": "no active universe members available"}
+    priority = {symbol: i for i, symbol in enumerate(tracked)}
+    important = sorted(
+        (m for m in members if m.symbol in priority), key=lambda m: priority[m.symbol]
+    )
+    others = sorted((m for m in members if m.symbol not in priority), key=lambda m: m.symbol)
+    if settings.intraday_catchup_universe and others:
+        # Rotate through the universe across five-minute slots; priority symbols run every time.
+        offset = (int(now.timestamp()) // 300 * settings.intraday_catchup_universe_batch) % len(
+            others
+        )
+        others = (others[offset:] + others[:offset])[: settings.intraday_catchup_universe_batch]
+    members = important + others
 
     per_symbol: dict[str, Any] = {}
     inserted_total = 0
+    deadline = asyncio.get_running_loop().time() + settings.intraday_catchup_max_seconds
     for m in members:
+        if asyncio.get_running_loop().time() >= deadline:
+            break
         try:
-            records = await _fetch(source, m, today, today)
+            records = await asyncio.wait_for(
+                _fetch(source, m, today, today),
+                timeout=max(0.01, min(15.0, deadline - asyncio.get_running_loop().time())),
+            )
             closed = [r for r in records if _minute_closed(r, cutoff)]
             async with pool.acquire() as conn, conn.transaction():
                 ins, same, quar, clean = await _commit_window(
@@ -391,6 +421,8 @@ async def run_intraday_catchup(
             }
         except KiteAuthError:
             raise
+        except TimeoutError:
+            per_symbol[m.symbol] = {"status": "error", "reason": "historical request timed out"}
         except KiteError as exc:
             per_symbol[m.symbol] = {"status": "error", "reason": str(exc)}
             log.warning("intraday catchup %s: %s", m.symbol, exc)
@@ -398,6 +430,8 @@ async def run_intraday_catchup(
         "as_of": now.isoformat(),
         "closed_through": cutoff.isoformat(),
         "symbols": len(members),
+        "processed_symbols": len(per_symbol),
+        "cycle_incomplete": len(per_symbol) < len(members),
         "inserted": inserted_total,
         "per_symbol": per_symbol,
     }
@@ -459,7 +493,7 @@ async def run_intraday_backfill(
         report.quarantined += quar
         if report.windows % settings.intraday_budget_check_every == 0:
             async with pool.acquire() as conn:
-                await _check_budget(conn, report, settings)
+                await _check_budget(conn, report, settings, recent=not backward)
         emit()
 
     stop: list[BaseException] = []  # first run-stopping error (auth / budget) halts all workers
@@ -487,7 +521,7 @@ async def run_intraday_backfill(
 
     try:
         async with pool.acquire() as conn:
-            await _check_budget(conn, report, settings)
+            await _check_budget(conn, report, settings, recent=True)
 
         # 1. forward catch-up for symbols that already have history (concurrent per symbol)
         async def catch_up(m: Member) -> None:
@@ -505,6 +539,11 @@ async def run_intraday_backfill(
         await asyncio.gather(*(catch_up(m) for m in members if m.newest and not m.failed))
         if stop:
             raise stop[0]
+        async with pool.acquire() as conn:
+            report.db_size_gb = round(await db_size_gb(conn), 3)
+        if report.db_size_gb >= settings.intraday_db_budget_gb:
+            report.historical_paused = True
+            return report
         # 2. newest-first backfill rounds across all symbols
         while True:
             todo = [m for m in members if not m.floored and not m.failed]

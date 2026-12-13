@@ -64,8 +64,11 @@ function ema(closes: number[], period: number): number[] {
   const out: number[] = [];
   let cur = NaN;
   for (let i = 0; i < closes.length; i++) {
-    if (i === 0) { cur = closes[0]!; }
-    else { cur = closes[i]! * k + cur * (1 - k); }
+    if (i === 0) {
+      cur = closes[0]!;
+    } else {
+      cur = closes[i]! * k + cur * (1 - k);
+    }
     out.push(i < period - 1 ? NaN : cur);
   }
   return out;
@@ -74,12 +77,15 @@ function ema(closes: number[], period: number): number[] {
 function rsi(closes: number[], period = 14): number[] {
   const out: number[] = Array(closes.length).fill(NaN);
   if (closes.length <= period) return out;
-  let avgG = 0, avgL = 0;
+  let avgG = 0,
+    avgL = 0;
   for (let i = 1; i <= period; i++) {
     const d = closes[i]! - closes[i - 1]!;
-    if (d > 0) avgG += d; else avgL -= d;
+    if (d > 0) avgG += d;
+    else avgL -= d;
   }
-  avgG /= period; avgL /= period;
+  avgG /= period;
+  avgL /= period;
   out[period] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
   for (let i = period + 1; i < closes.length; i++) {
     const d = closes[i]! - closes[i - 1]!;
@@ -129,7 +135,9 @@ function PriceChart({
   fills: FillMark[];
   strategy: string;
 }) {
-  const W = 1000, H = 300, PAD = { top: 10, right: 8, bottom: 20, left: 8 };
+  const W = 1000,
+    H = 300,
+    PAD = { top: 10, right: 8, bottom: 20, left: 8 };
   const RSI_H = 70;
   const indicators = STRATEGY_META[strategy]?.indicators ?? [];
   const showRsi = indicators.includes("rsi");
@@ -144,7 +152,8 @@ function PriceChart({
 
   // Compute indicators
   const ema20v = indicators.includes("ema20") ? ema(closes, 20) : null;
-  const ema50v = indicators.includes("ema50") || indicators.includes("ema200") ? ema(closes, 50) : null;
+  const ema50v =
+    indicators.includes("ema50") || indicators.includes("ema200") ? ema(closes, 50) : null;
   const ema200v = indicators.includes("ema200") ? ema(closes, 200) : null;
   const bbands = indicators.includes("bollinger") ? bollingerBands(closes) : null;
   const prior252 = indicators.includes("prior252high") ? rollingMax(highs, 252) : null;
@@ -174,7 +183,13 @@ function PriceChart({
     const segments: string[][] = [];
     let cur: string[] = [];
     vals.forEach((v, i) => {
-      if (!isFinite(v)) { if (cur.length) { segments.push(cur); cur = []; } return; }
+      if (!isFinite(v)) {
+        if (cur.length) {
+          segments.push(cur);
+          cur = [];
+        }
+        return;
+      }
       cur.push(`${x(i).toFixed(1)},${y(v).toFixed(1)}`);
     });
     if (cur.length) segments.push(cur);
@@ -194,15 +209,14 @@ function PriceChart({
   // Fill markers (deduplicate same-day same-side)
   const markers = useMemo(() => {
     const seen = new Set<string>();
-    return fills
-      .flatMap((f) => {
-        const key = `${f.day}-${f.side}`;
-        if (seen.has(key)) return [];
-        seen.add(key);
-        const idx = dayToIdx.get(f.day);
-        if (idx === undefined) return [];
-        return [{ idx, side: f.side, price: f.price, day: f.day }];
-      });
+    return fills.flatMap((f) => {
+      const key = `${f.day}-${f.side}`;
+      if (seen.has(key)) return [];
+      seen.add(key);
+      const idx = dayToIdx.get(f.day);
+      if (idx === undefined) return [];
+      return [{ idx, side: f.side, price: f.price, day: f.day }];
+    });
   }, [fills, dayToIdx]);
 
   // RSI sub-chart positioning
@@ -211,7 +225,12 @@ function PriceChart({
   const ry = (v: number) => rsiTop + rsiIH - (v / 100) * rsiIH;
 
   return (
-    <svg viewBox={`0 0 ${W} ${totalH}`} className="w-full" role="img" aria-label="Price chart with entry/exit markers">
+    <svg
+      viewBox={`0 0 ${W} ${totalH}`}
+      className="w-full"
+      role="img"
+      aria-label="Price chart with entry/exit markers"
+    >
       {/* Price chart background */}
       <rect x={PAD.left} y={PAD.top} width={iW} height={iH} fill="transparent" />
 
@@ -219,47 +238,86 @@ function PriceChart({
       {[0.25, 0.5, 0.75].map((f) => (
         <line
           key={f}
-          x1={PAD.left} x2={W - PAD.right}
-          y1={PAD.top + iH * (1 - f)} y2={PAD.top + iH * (1 - f)}
-          stroke="var(--color-border)" strokeWidth="0.5" strokeDasharray="4 3"
+          x1={PAD.left}
+          x2={W - PAD.right}
+          y1={PAD.top + iH * (1 - f)}
+          y2={PAD.top + iH * (1 - f)}
+          stroke="var(--color-border)"
+          strokeWidth="0.5"
+          strokeDasharray="4 3"
         />
       ))}
 
       {/* Close price line */}
       <polyline
-        fill="none" stroke="var(--color-primary)" strokeWidth="1.5"
+        fill="none"
+        stroke="var(--color-primary)"
+        strokeWidth="1.5"
         strokeLinejoin="round"
         points={bars.map((b, i) => `${x(i).toFixed(1)},${y(b.close).toFixed(1)}`).join(" ")}
       />
 
       {/* EMA 20 */}
       {ema20v && (
-        <polyline fill="none" stroke="oklch(0.7 0.18 200)" strokeWidth="1" opacity="0.8"
-          points={polyline(ema20v)} />
+        <polyline
+          fill="none"
+          stroke="oklch(0.7 0.18 200)"
+          strokeWidth="1"
+          opacity="0.8"
+          points={polyline(ema20v)}
+        />
       )}
       {/* EMA 50 */}
       {ema50v && (
-        <polyline fill="none" stroke="oklch(0.72 0.19 50)" strokeWidth="1.2" opacity="0.85"
-          points={polyline(ema50v)} />
+        <polyline
+          fill="none"
+          stroke="oklch(0.72 0.19 50)"
+          strokeWidth="1.2"
+          opacity="0.85"
+          points={polyline(ema50v)}
+        />
       )}
       {/* EMA 200 */}
       {ema200v && (
-        <polyline fill="none" stroke="oklch(0.6 0.19 25)" strokeWidth="1.5" opacity="0.9"
-          points={polyline(ema200v)} />
+        <polyline
+          fill="none"
+          stroke="oklch(0.6 0.19 25)"
+          strokeWidth="1.5"
+          opacity="0.9"
+          points={polyline(ema200v)}
+        />
       )}
       {/* Bollinger upper/lower */}
       {bbands && (
         <>
-          <polyline fill="none" stroke="oklch(0.65 0.14 275)" strokeWidth="1" opacity="0.6"
-            strokeDasharray="3 2" points={polyline(bbands.upper)} />
-          <polyline fill="none" stroke="oklch(0.65 0.14 275)" strokeWidth="1" opacity="0.6"
-            strokeDasharray="3 2" points={polyline(bbands.lower)} />
+          <polyline
+            fill="none"
+            stroke="oklch(0.65 0.14 275)"
+            strokeWidth="1"
+            opacity="0.6"
+            strokeDasharray="3 2"
+            points={polyline(bbands.upper)}
+          />
+          <polyline
+            fill="none"
+            stroke="oklch(0.65 0.14 275)"
+            strokeWidth="1"
+            opacity="0.6"
+            strokeDasharray="3 2"
+            points={polyline(bbands.lower)}
+          />
         </>
       )}
       {/* 252-session high */}
       {prior252 && (
-        <polyline fill="none" stroke="oklch(0.72 0.17 140)" strokeWidth="1.2" opacity="0.75"
-          strokeDasharray="5 3" points={polyline(prior252)} />
+        <polyline
+          fill="none"
+          stroke="oklch(0.72 0.17 140)"
+          strokeWidth="1.2"
+          opacity="0.75"
+          strokeDasharray="5 3"
+          points={polyline(prior252)}
+        />
       )}
 
       {/* Entry/exit markers */}
@@ -271,13 +329,27 @@ function PriceChart({
         return (
           <g key={`${m.day}-${m.side}`}>
             {/* Vertical hairline */}
-            <line x1={mx} x2={mx} y1={PAD.top} y2={H - PAD.bottom}
-              stroke={color} strokeWidth="0.8" strokeDasharray="4 3" opacity="0.5" />
+            <line
+              x1={mx}
+              x2={mx}
+              y1={PAD.top}
+              y2={H - PAD.bottom}
+              stroke={color}
+              strokeWidth="0.8"
+              strokeDasharray="4 3"
+              opacity="0.5"
+            />
             {/* Price dot */}
             <circle cx={mx} cy={my} r={4} fill={color} opacity="0.9" />
             {/* Arrow label */}
-            <text x={mx} y={isBuy ? H - PAD.bottom + 14 : PAD.top - 2}
-              fontSize="10" fill={color} textAnchor="middle" fontWeight="600">
+            <text
+              x={mx}
+              y={isBuy ? H - PAD.bottom + 14 : PAD.top - 2}
+              fontSize="10"
+              fill={color}
+              textAnchor="middle"
+              fontWeight="600"
+            >
               {isBuy ? "▲" : "▼"}
             </text>
           </g>
@@ -286,13 +358,29 @@ function PriceChart({
 
       {/* Price axis labels (first + last) */}
       {bars[0] && (
-        <text x={PAD.left} y={H - 2} fontSize="10" fill="var(--color-muted-foreground)" textAnchor="start">
-          {new Date(bars[0].time * 1000).toLocaleDateString("sv-SE", { timeZone: "Asia/Kolkata" }).slice(0, 7)}
+        <text
+          x={PAD.left}
+          y={H - 2}
+          fontSize="10"
+          fill="var(--color-muted-foreground)"
+          textAnchor="start"
+        >
+          {new Date(bars[0].time * 1000)
+            .toLocaleDateString("sv-SE", { timeZone: "Asia/Kolkata" })
+            .slice(0, 7)}
         </text>
       )}
       {bars[bars.length - 1] && (
-        <text x={W - PAD.right} y={H - 2} fontSize="10" fill="var(--color-muted-foreground)" textAnchor="end">
-          {new Date(bars[bars.length - 1]!.time * 1000).toLocaleDateString("sv-SE", { timeZone: "Asia/Kolkata" }).slice(0, 7)}
+        <text
+          x={W - PAD.right}
+          y={H - 2}
+          fontSize="10"
+          fill="var(--color-muted-foreground)"
+          textAnchor="end"
+        >
+          {new Date(bars[bars.length - 1]!.time * 1000)
+            .toLocaleDateString("sv-SE", { timeZone: "Asia/Kolkata" })
+            .slice(0, 7)}
         </text>
       )}
 
@@ -302,13 +390,23 @@ function PriceChart({
         if (ema20v) items.push({ color: "oklch(0.7 0.18 200)", label: "EMA 20" });
         if (ema50v) items.push({ color: "oklch(0.72 0.19 50)", label: "EMA 50" });
         if (ema200v) items.push({ color: "oklch(0.6 0.19 25)", label: "EMA 200" });
-        if (bbands) items.push({ color: "oklch(0.65 0.14 275)", label: "Bollinger ±2σ", dash: true });
+        if (bbands)
+          items.push({ color: "oklch(0.65 0.14 275)", label: "Bollinger ±2σ", dash: true });
         if (prior252) items.push({ color: "oklch(0.72 0.17 140)", label: "52W High", dash: true });
         return items.map((item, i) => (
           <g key={item.label} transform={`translate(${PAD.left + i * 90}, ${PAD.top + 6})`}>
-            <line x1="0" x2="12" y1="0" y2="0" stroke={item.color} strokeWidth="1.5"
-              strokeDasharray={item.dash ? "4 2" : undefined} />
-            <text x="15" y="4" fontSize="9" fill="var(--color-muted-foreground)">{item.label}</text>
+            <line
+              x1="0"
+              x2="12"
+              y1="0"
+              y2="0"
+              stroke={item.color}
+              strokeWidth="1.5"
+              strokeDasharray={item.dash ? "4 2" : undefined}
+            />
+            <text x="15" y="4" fontSize="9" fill="var(--color-muted-foreground)">
+              {item.label}
+            </text>
           </g>
         ));
       })()}
@@ -316,29 +414,71 @@ function PriceChart({
       {/* RSI sub-chart */}
       {showRsi && rsiVals && (
         <>
-          <line x1={PAD.left} x2={W - PAD.right} y1={rsiTop} y2={rsiTop}
-            stroke="var(--color-border)" strokeWidth="0.5" />
-          <text x={PAD.left} y={rsiTop + 10} fontSize="9" fill="var(--color-muted-foreground)">RSI 14</text>
+          <line
+            x1={PAD.left}
+            x2={W - PAD.right}
+            y1={rsiTop}
+            y2={rsiTop}
+            stroke="var(--color-border)"
+            strokeWidth="0.5"
+          />
+          <text x={PAD.left} y={rsiTop + 10} fontSize="9" fill="var(--color-muted-foreground)">
+            RSI 14
+          </text>
           {/* 70/30 reference lines */}
           {[70, 50, 30].map((v) => (
-            <line key={v}
-              x1={PAD.left} x2={W - PAD.right}
-              y1={ry(v)} y2={ry(v)}
-              stroke="var(--color-border)" strokeWidth="0.5"
-              strokeDasharray={v === 50 ? "4 3" : "2 2"} />
+            <line
+              key={v}
+              x1={PAD.left}
+              x2={W - PAD.right}
+              y1={ry(v)}
+              y2={ry(v)}
+              stroke="var(--color-border)"
+              strokeWidth="0.5"
+              strokeDasharray={v === 50 ? "4 3" : "2 2"}
+            />
           ))}
-          <text x={W - PAD.right - 2} y={ry(70) + 3} fontSize="8" fill="var(--color-muted-foreground)" textAnchor="end">70</text>
-          <text x={W - PAD.right - 2} y={ry(30) + 3} fontSize="8" fill="var(--color-muted-foreground)" textAnchor="end">30</text>
-          <polyline fill="none" stroke="oklch(0.68 0.19 290)" strokeWidth="1.2" strokeLinejoin="round"
-            points={rsiVals.map((v, i) => isFinite(v) ? `${x(i).toFixed(1)},${ry(v).toFixed(1)}` : "").filter(Boolean).join(" ")} />
+          <text
+            x={W - PAD.right - 2}
+            y={ry(70) + 3}
+            fontSize="8"
+            fill="var(--color-muted-foreground)"
+            textAnchor="end"
+          >
+            70
+          </text>
+          <text
+            x={W - PAD.right - 2}
+            y={ry(30) + 3}
+            fontSize="8"
+            fill="var(--color-muted-foreground)"
+            textAnchor="end"
+          >
+            30
+          </text>
+          <polyline
+            fill="none"
+            stroke="oklch(0.68 0.19 290)"
+            strokeWidth="1.2"
+            strokeLinejoin="round"
+            points={rsiVals
+              .map((v, i) => (isFinite(v) ? `${x(i).toFixed(1)},${ry(v).toFixed(1)}` : ""))
+              .filter(Boolean)
+              .join(" ")}
+          />
           {/* RSI markers */}
-          {markers.map((m) => (
+          {markers.map((m) =>
             rsiVals[m.idx] !== undefined && isFinite(rsiVals[m.idx]!) ? (
-              <circle key={`rsi-${m.day}-${m.side}`}
-                cx={x(m.idx)} cy={ry(rsiVals[m.idx]!)} r={3}
-                fill={m.side === "buy" ? "var(--color-gain)" : "var(--color-loss)"} opacity="0.9" />
-            ) : null
-          ))}
+              <circle
+                key={`rsi-${m.day}-${m.side}`}
+                cx={x(m.idx)}
+                cy={ry(rsiVals[m.idx]!)}
+                r={3}
+                fill={m.side === "buy" ? "var(--color-gain)" : "var(--color-loss)"}
+                opacity="0.9"
+              />
+            ) : null,
+          )}
         </>
       )}
     </svg>
@@ -349,11 +489,25 @@ function PriceChart({
 // Stat tile
 // ---------------------------------------------------------------------------
 
-function Stat({ label, value, sub, color }: {
-  label: string; value: string; sub?: string;
+function Stat({
+  label,
+  value,
+  sub,
+  color,
+}: {
+  label: string;
+  value: string;
+  sub?: string;
   color?: "gain" | "loss" | "warn";
 }) {
-  const cls = color === "gain" ? "text-gain" : color === "loss" ? "text-loss" : color === "warn" ? "text-warn" : "";
+  const cls =
+    color === "gain"
+      ? "text-gain"
+      : color === "loss"
+        ? "text-loss"
+        : color === "warn"
+          ? "text-warn"
+          : "";
   return (
     <div className="rounded-lg border bg-card p-4">
       <p className="text-xs text-muted-foreground">{label}</p>
@@ -378,7 +532,9 @@ function RunDetail({ run }: { run: SummaryRow }) {
     queryFn: async () => {
       // Fetch enough bars covering the study period (~1200 for indicators warmup)
       const p = new URLSearchParams({
-        symbol: run.symbol, interval: "D", count: "1200",
+        symbol: run.symbol,
+        interval: "D",
+        count: "1200",
       });
       const res = await fetch(`/api/data/candles?${p}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`candles ${res.status}`);
@@ -402,14 +558,15 @@ function RunDetail({ run }: { run: SummaryRow }) {
   const r = data.run;
   const m = data.metrics;
   const a = r.assumptions as Record<string, unknown> | null;
-  const warning = a?.corp_action_warning as string | undefined;
+  const warnings = [a?.corp_action_warning, a?.session_gap_warning].filter(
+    (w): w is string => typeof w === "string",
+  );
 
   const winRate = m && m.trades > 0 ? (100 * m.wins) / m.trades : null;
   const profitFactor = m && m.grossLoss > 0 ? m.grossProfit / m.grossLoss : null;
 
   const fillMarks: FillMark[] = data.fills
-    .filter((f): f is typeof f & { side: "buy" | "sell" } =>
-      f.side === "buy" || f.side === "sell")
+    .filter((f): f is typeof f & { side: "buy" | "sell" } => f.side === "buy" || f.side === "sell")
     .map((f) => ({ day: f.day, side: f.side, price: paisaToRupees(f.price) }));
 
   return (
@@ -417,32 +574,57 @@ function RunDetail({ run }: { run: SummaryRow }) {
       {/* Title */}
       <div className="flex flex-wrap items-baseline gap-3">
         <h2 className="text-lg font-semibold">{stratLabel(r.strategy, r.revision)}</h2>
-        <span className="text-muted-foreground text-sm">{r.start} → {r.end}</span>
+        <span className="text-muted-foreground text-sm">
+          {r.start} → {r.end}
+        </span>
         <Badge variant={r.status === "completed" ? "default" : "destructive"} className="text-xs">
           {r.status}
         </Badge>
       </div>
 
-      {warning && (
-        <div className="rounded-lg border border-warn/50 bg-warn/10 px-4 py-3 text-sm text-warn">
-          ⚠ {warning}
+      {warnings.map((w) => (
+        <div
+          key={w}
+          className="rounded-lg border border-warn/50 bg-warn/10 px-4 py-3 text-sm text-warn"
+        >
+          ⚠ {w}
         </div>
-      )}
+      ))}
 
       {/* Metrics */}
       {m && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <Stat label="Net return"
+          <Stat
+            label="Net return"
             value={`${m.net >= 0 ? "▲" : "▼"} ${formatPct(Math.abs((100 * m.net) / r.capital))}`}
-            sub={formatRupees(m.net)} color={m.net >= 0 ? "gain" : "loss"} />
-          <Stat label="Max drawdown" value={formatPct(100 * m.drawdown, 2)}
-            sub="peak-to-trough" color={m.drawdown > 0.15 ? "warn" : undefined} />
-          <Stat label="Closed trades" value={String(m.trades)}
-            sub={`${m.wins}W · ${m.losses}L${winRate != null ? ` · ${winRate.toFixed(0)}% hit` : ""}`} />
-          <Stat label="Profit factor"
+            sub={formatRupees(m.net)}
+            color={m.net >= 0 ? "gain" : "loss"}
+          />
+          <Stat
+            label="Max drawdown"
+            value={formatPct(100 * m.drawdown, 2)}
+            sub="peak-to-trough"
+            color={m.drawdown > 0.15 ? "warn" : undefined}
+          />
+          <Stat
+            label="Closed trades"
+            value={String(m.trades)}
+            sub={`${m.wins}W · ${m.losses}L${winRate != null ? ` · ${winRate.toFixed(0)}% hit` : ""}`}
+          />
+          <Stat
+            label="Profit factor"
             value={profitFactor != null ? profitFactor.toFixed(2) : "—"}
             sub={m.grossLoss ? `${formatRupees(m.grossProfit)} gross profit` : "no closed losses"}
-            color={profitFactor != null ? (profitFactor >= 1.5 ? "gain" : profitFactor < 1 ? "loss" : undefined) : undefined} />
+            color={
+              profitFactor != null
+                ? profitFactor >= 1.5
+                  ? "gain"
+                  : profitFactor < 1
+                    ? "loss"
+                    : undefined
+                : undefined
+            }
+          />
         </div>
       )}
 
@@ -451,7 +633,9 @@ function RunDetail({ run }: { run: SummaryRow }) {
         <div className="mb-2 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           <span className="font-medium text-foreground">Price chart · {run.symbol}</span>
           <span>· {STRATEGY_META[run.strategyId]?.short ?? run.strategyId} overlay</span>
-          <span>· <span className="text-gain">▲ entry</span> <span className="text-loss">▼ exit</span></span>
+          <span>
+            · <span className="text-gain">▲ entry</span> <span className="text-loss">▼ exit</span>
+          </span>
           {candlesQ.isPending && <span>Loading candles…</span>}
         </div>
         {studyBars.length > 1 && (
@@ -484,17 +668,27 @@ function RunDetail({ run }: { run: SummaryRow }) {
               </thead>
               <tbody>
                 {data.fills.map((f) => (
-                  <tr key={f.id}
-                    className={`border-b last:border-0 ${f.side === "buy" ? "bg-gain/5" : f.realized != null && f.realized < 0 ? "bg-loss/5" : ""}`}>
+                  <tr
+                    key={f.id}
+                    className={`border-b last:border-0 ${f.side === "buy" ? "bg-gain/5" : f.realized != null && f.realized < 0 ? "bg-loss/5" : ""}`}
+                  >
                     <td className="px-3 py-2 tabular-nums">{f.day}</td>
-                    <td className={`px-3 py-2 font-medium ${f.side === "buy" ? "text-gain" : "text-loss"}`}>
+                    <td
+                      className={`px-3 py-2 font-medium ${f.side === "buy" ? "text-gain" : "text-loss"}`}
+                    >
                       {f.side === "buy" ? "▲ buy" : "▼ sell"}
                     </td>
                     <td className="px-3 py-2 tabular-nums">{f.quantity}</td>
                     <td className="px-3 py-2 tabular-nums">{formatRupees(f.price)}</td>
-                    <td className="px-3 py-2 tabular-nums text-muted-foreground">{formatRupees(f.fees)}</td>
-                    <td className={`px-3 py-2 tabular-nums ${f.realized == null ? "text-muted-foreground" : f.realized >= 0 ? "text-gain" : "text-loss"}`}>
-                      {f.realized == null ? "—" : `${f.realized >= 0 ? "▲" : "▼"} ${formatRupees(Math.abs(f.realized))}`}
+                    <td className="px-3 py-2 tabular-nums text-muted-foreground">
+                      {formatRupees(f.fees)}
+                    </td>
+                    <td
+                      className={`px-3 py-2 tabular-nums ${f.realized == null ? "text-muted-foreground" : f.realized >= 0 ? "text-gain" : "text-loss"}`}
+                    >
+                      {f.realized == null
+                        ? "—"
+                        : `${f.realized >= 0 ? "▲" : "▼"} ${formatRupees(Math.abs(f.realized))}`}
                     </td>
                     <td className="px-3 py-2 text-xs text-muted-foreground">{f.reason}</td>
                   </tr>
@@ -546,7 +740,9 @@ function ComparisonTable({
     <div className="rounded-xl border">
       <div className="border-b px-4 py-3">
         <span className="font-medium">Strategy comparison</span>
-        <span className="ml-2 text-xs text-muted-foreground">latest run per strategy · click to inspect</span>
+        <span className="ml-2 text-xs text-muted-foreground">
+          latest run per strategy · click to inspect
+        </span>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
@@ -575,22 +771,32 @@ function ComparisonTable({
                 <td className="px-4 py-3">
                   <NetSpan paisa={r.net} />
                   {r.netPct != null && (
-                    <span className={`ml-1 text-xs tabular-nums ${r.netPct >= 0 ? "text-gain" : "text-loss"}`}>
+                    <span
+                      className={`ml-1 text-xs tabular-nums ${r.netPct >= 0 ? "text-gain" : "text-loss"}`}
+                    >
                       ({formatPct(r.netPct)})
                     </span>
                   )}
                 </td>
-                <td className={`px-4 py-3 tabular-nums text-xs ${r.maxDrawdown != null && r.maxDrawdown > 0.2 ? "text-warn" : "text-muted-foreground"}`}>
+                <td
+                  className={`px-4 py-3 tabular-nums text-xs ${r.maxDrawdown != null && r.maxDrawdown > 0.2 ? "text-warn" : "text-muted-foreground"}`}
+                >
                   {r.maxDrawdown != null ? formatPct(100 * r.maxDrawdown) : "—"}
                 </td>
                 <td className="px-4 py-3 tabular-nums">{r.trades ?? "—"}</td>
-                <td className={`px-4 py-3 tabular-nums text-xs ${r.winPct != null ? (r.winPct >= 50 ? "text-gain" : r.winPct < 35 ? "text-loss" : "") : "text-muted-foreground"}`}>
+                <td
+                  className={`px-4 py-3 tabular-nums text-xs ${r.winPct != null ? (r.winPct >= 50 ? "text-gain" : r.winPct < 35 ? "text-loss" : "") : "text-muted-foreground"}`}
+                >
                   {r.winPct != null ? `${r.winPct.toFixed(0)}%` : "—"}
                   {r.wins != null && r.losses != null ? (
-                    <span className="ml-1 text-muted-foreground">({r.wins}W/{r.losses}L)</span>
+                    <span className="ml-1 text-muted-foreground">
+                      ({r.wins}W/{r.losses}L)
+                    </span>
                   ) : null}
                 </td>
-                <td className={`px-4 py-3 tabular-nums text-xs ${r.profitFactor != null ? (r.profitFactor >= 1.5 ? "text-gain" : r.profitFactor < 1 ? "text-loss" : "") : "text-muted-foreground"}`}>
+                <td
+                  className={`px-4 py-3 tabular-nums text-xs ${r.profitFactor != null ? (r.profitFactor >= 1.5 ? "text-gain" : r.profitFactor < 1 ? "text-loss" : "") : "text-muted-foreground"}`}
+                >
                   {r.profitFactor != null ? r.profitFactor.toFixed(2) : "—"}
                 </td>
               </tr>
@@ -639,12 +845,18 @@ function StrategyList({
                 active ? "border-l-2 border-primary bg-muted/30" : "border-l-2 border-transparent"
               }`}
             >
-              <p className="text-sm font-medium leading-tight">{stratLabel(r.strategyId, r.revision)}</p>
-              <p className="mt-0.5 text-xs text-muted-foreground">{STRATEGY_META[r.strategyId]?.short}</p>
+              <p className="text-sm font-medium leading-tight">
+                {stratLabel(r.strategyId, r.revision)}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {STRATEGY_META[r.strategyId]?.short}
+              </p>
               <div className="mt-1.5 flex items-center justify-between gap-2">
-                <span className={`text-xs rounded-full px-1.5 py-0.5 ${
-                  r.net != null && r.net >= 0 ? "bg-gain/15 text-gain" : "bg-loss/15 text-loss"
-                }`}>
+                <span
+                  className={`text-xs rounded-full px-1.5 py-0.5 ${
+                    r.net != null && r.net >= 0 ? "bg-gain/15 text-gain" : "bg-loss/15 text-loss"
+                  }`}
+                >
                   {r.trades ?? 0} trades
                 </span>
                 <NetSpan paisa={r.net} />
@@ -675,10 +887,7 @@ export function BacktestResults() {
   const allRows = useMemo(() => summaryQ.data ?? [], [summaryQ.data]);
 
   // Unique symbols sorted alphabetically
-  const symbols = useMemo(
-    () => [...new Set(allRows.map((r) => r.symbol))].sort(),
-    [allRows],
-  );
+  const symbols = useMemo(() => [...new Set(allRows.map((r) => r.symbol))].sort(), [allRows]);
 
   // Auto-select first symbol
   const activeSymbol = symbol || symbols[0] || "";
@@ -690,27 +899,35 @@ export function BacktestResults() {
   );
 
   return (
-    <div className="flex w-full flex-col gap-5 p-4 sm:p-6">
+    <div className="flex w-full flex-col gap-5">
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold">Historical strategy studies</h1>
           <p className="text-muted-foreground text-sm">
-            Daily-long backtests on verified NSE bhavcopy bars. Open positions marked at final close.
+            Daily-long backtests on verified NSE bhavcopy bars. Open positions marked at final
+            close.
           </p>
         </div>
         {/* Symbol dropdown */}
         {symbols.length > 0 && (
           <div className="flex items-center gap-2">
-            <label htmlFor="bt-symbol" className="text-sm font-medium whitespace-nowrap">Stock</label>
+            <label htmlFor="bt-symbol" className="text-sm font-medium whitespace-nowrap">
+              Stock
+            </label>
             <select
               id="bt-symbol"
               value={activeSymbol}
-              onChange={(e) => { setSymbol(e.target.value); setSelectedId(null); }}
+              onChange={(e) => {
+                setSymbol(e.target.value);
+                setSelectedId(null);
+              }}
               className="rounded-md border border-border bg-background px-3 py-1.5 text-sm min-w-40"
             >
               {symbols.map((s) => (
-                <option key={s} value={s}>{s.replace("NSE:", "")}</option>
+                <option key={s} value={s}>
+                  {s.replace("NSE:", "")}
+                </option>
               ))}
             </select>
           </div>
@@ -718,9 +935,12 @@ export function BacktestResults() {
       </div>
 
       {/* Disclaimer */}
-      <aside className="rounded-xl border border-warn/50 bg-warn/10 px-4 py-3 text-sm text-warn" role="note">
-        ⚠ Research baselines — price returns exclude dividends and do not reflect execution
-        costs, taxes or slippage beyond the paper-mode adverse rounding. Not a live-trading signal.
+      <aside
+        className="rounded-xl border border-warn/50 bg-warn/10 px-4 py-3 text-sm text-warn"
+        role="note"
+      >
+        ⚠ Research baselines — price returns exclude dividends and do not reflect execution costs,
+        taxes or slippage beyond the paper-mode adverse rounding. Not a live-trading signal.
       </aside>
 
       {summaryQ.isPending && <p className="text-muted-foreground text-sm">Loading…</p>}
@@ -734,11 +954,7 @@ export function BacktestResults() {
       {filteredRows.length > 0 && (
         <div className="grid gap-5 lg:grid-cols-[220px_1fr]">
           {/* Left: strategy list */}
-          <StrategyList
-            rows={filteredRows}
-            selectedId={selectedId}
-            onSelect={setSelectedId}
-          />
+          <StrategyList rows={filteredRows} selectedId={selectedId} onSelect={setSelectedId} />
           {/* Right: detail or consolidated table */}
           <div className="min-w-0 space-y-5">
             {selectedId != null ? (
@@ -766,10 +982,19 @@ export function BacktestResults() {
           <div>
             <p className="font-medium text-foreground">Needs data (Phase 2)</p>
             <ul className="mt-1 list-disc list-inside space-y-0.5">
-              <li><strong>Beta</strong> — computable from stored NIFTY + stock daily returns (rolling 1Y/2Y)</li>
-              <li><strong>PE ratio</strong> — needs quarterly EPS data (not in DB)</li>
-              <li><strong>Sector</strong> — needs NSE sector classification</li>
-              <li><strong>Market cap</strong> — needs share count + price</li>
+              <li>
+                <strong>Beta</strong> — computable from stored NIFTY + stock daily returns (rolling
+                1Y/2Y)
+              </li>
+              <li>
+                <strong>PE ratio</strong> — needs quarterly EPS data (not in DB)
+              </li>
+              <li>
+                <strong>Sector</strong> — needs NSE sector classification
+              </li>
+              <li>
+                <strong>Market cap</strong> — needs share count + price
+              </li>
             </ul>
           </div>
         </div>

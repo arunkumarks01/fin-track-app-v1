@@ -1,6 +1,15 @@
 # Phase 5 Integration Summary
 
-**Status: Complete & Ready for Store.py Wiring**
+> **2026-12-11 correction:** this file underclaimed and overclaimed at once. Auto exits,
+> trailing stops and derivatives margin checks (Tasks 1, 2, 4) are actually wired into
+> `app/sandbox/store.py` already — not "ready, not yet done". Task 3 (`marks.py`) was never
+> wired and was fully redundant with MTM math already inline in `store.py`; it and its tests
+> were deleted rather than wired in. Task 5 (Telegram approval gating a paper order's fill) is
+> superseded by `UPGRADE_PLAN.md`, which makes Telegram notification-only: decisions stay under
+> user control, so `app/broker/telegram.py`'s approval flow stays unwired by design, and the
+> unused `app.telegram_approvals` table is scheduled for removal. See `docs/CHANGELOG.md`.
+
+**Status: superseded — see the correction above. Historical content follows unchanged.**
 
 ## Tasks Completed
 

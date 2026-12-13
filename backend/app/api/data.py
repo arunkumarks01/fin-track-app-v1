@@ -37,7 +37,7 @@ from fastapi.responses import JSONResponse
 from app.core.tradingdate import MARKET_TZ
 from app.data.adjustment_report import adjustments_summary, repairs_report, symbol_adjustments
 from app.data.candles import CandleRequestError, UnknownSymbol, candles, symbols
-from app.data.coverage import coverage_report
+from app.data.coverage import coverage_report, current_universe_coverage
 from app.data.econ_calendar import (
     CalendarImportError,
     import_calendar,
@@ -200,6 +200,9 @@ async def get_intraday_coverage(request: Request, review: str | None = None) -> 
             conn,
             request.app.state.clock.now(),
             request.app.state.settings.intraday_analysis_start,
+        )
+        report["current"] = await current_universe_coverage(
+            conn, request.app.state.settings, request.app.state.clock.now()
         )
         if review:
             report["review"] = {"symbol": review, "sessions": await review_sessions(conn, review)}
@@ -385,6 +388,56 @@ async def reset_nse_archive_day(
 async def get_symbols(request: Request) -> JSONResponse:
     async with request.app.state.pool.acquire() as conn:
         return JSONResponse({"symbols": await symbols(conn)})
+
+
+@router.get("/resolve-derivative")
+async def resolve_derivative(
+    request: Request,
+    underlying: str,
+    expiry: date | None = None,
+    strike_paisa: int | None = None,
+    option_type: str | None = None,
+) -> JSONResponse:
+    """Resolve an exact current NFO contract from the stored Kite instrument master."""
+    kind = option_type.upper() if option_type else None
+    if kind is not None and kind not in ("FUT", "CE", "PE"):
+        return JSONResponse({"detail": "option_type must be FUT, CE, or PE"}, status_code=422)
+    if strike_paisa is not None and strike_paisa < 0:
+        return JSONResponse({"detail": "strike_paisa must be nonnegative"}, status_code=422)
+    async with request.app.state.pool.acquire() as conn:
+        rows = await conn.fetch(
+            """SELECT exchange, tradingsymbol, name, instrument_type, expiry,
+                      strike, tick_size, lot_size, refreshed_at
+               FROM app.instruments
+               WHERE exchange='NFO' AND (name=$1 OR tradingsymbol=$1)
+                 AND ($2::date IS NULL OR expiry=$2)
+                 AND ($3::bigint IS NULL OR strike=$3)
+                 AND ($4::text IS NULL OR instrument_type=$4)
+               ORDER BY expiry, tradingsymbol LIMIT 20""",
+            underlying.upper(),
+            expiry,
+            strike_paisa,
+            kind,
+        )
+    if not rows:
+        return JSONResponse({"detail": "No matching NFO contract in the instrument master"}, 404)
+    return JSONResponse(
+        {
+            "matches": [
+                {
+                    "symbol": f"{row['exchange']}:{row['tradingsymbol']}",
+                    "underlying": row["name"],
+                    "instrument_type": row["instrument_type"],
+                    "expiry": row["expiry"].isoformat() if row["expiry"] else None,
+                    "strike_paisa": row["strike"],
+                    "tick_size_paisa": row["tick_size"],
+                    "lot_size": row["lot_size"],
+                    "refreshed_at": row["refreshed_at"].isoformat(),
+                }
+                for row in rows
+            ]
+        }
+    )
 
 
 @router.get("/stock")

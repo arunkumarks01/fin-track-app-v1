@@ -16,20 +16,10 @@ from app.scoring.scans import scan_universe
 from tests.conftest import build_settings
 
 
-@pytest.mark.asyncio
-async def test_intraday_scan_waits_for_finalized_bars() -> None:
-    settings = build_settings()
-    result = await scan_universe(
-        None, settings, datetime(2026, 11, 23, 15, 59, tzinfo=MARKET_TZ), "intraday"
-    )
-    assert result == {
-        "skipped": "Awaiting finalized intraday bars",
-        "stopped_reason": "Awaiting finalized intraday bars",
-    }
-
-
+@pytest.mark.parametrize("mode", ["swing", "intraday"])
 async def test_matched_pipeline_candidates_are_saved_without_internal_objects(
     monkeypatch: pytest.MonkeyPatch,
+    mode: str,
 ) -> None:
     """A real PipelineScore in a matched report must not prevent saving the scan."""
     now = datetime(2026, 12, 3, 9, 20, tzinfo=MARKET_TZ)
@@ -44,7 +34,7 @@ async def test_matched_pipeline_candidates_are_saved_without_internal_objects(
     )
     regime = RegimeContext("neutral", 0, None, "normal", None, None, "Neutral market")
     conn = AsyncMock()
-    conn.fetch.return_value = [{"symbol": "NSE:AAA", "kind": "equity"}]
+    conn.fetch.side_effect = [[{"symbol": "NSE:AAA", "kind": "equity"}], []]
     conn.fetchval.return_value = None
 
     @asynccontextmanager
@@ -76,15 +66,40 @@ async def test_matched_pipeline_candidates_are_saved_without_internal_objects(
         ),
     )
 
-    result = await scan_universe(Pool(), build_settings(), now, "swing")
+    result = await scan_universe(Pool(), build_settings(), now, mode)  # type: ignore[arg-type]
 
     assert result["inserted"] == 1
     conn.execute.assert_awaited_once()
     _, mode, stored_at, payload = conn.execute.call_args.args
-    assert mode == "swing"
+    assert mode in ("swing", "intraday")
     assert stored_at == now
     saved = json.loads(payload)
     candidate = saved["matches"][0]
     assert candidate["score"] == score.to_dict()
     assert candidate["evaluations"] == [{"id": "year_breakout_long", "status": "matched"}]
     assert not any(key.startswith("_") for key in candidate)
+    records = conn.executemany.call_args.args[1]
+    assert [record[5] for record in records] == ["matched", "no_match"]
+    assert json.loads(records[1][-1])["id"] == "rsi_bounce_long"
+
+
+def test_lifecycle_does_not_invalidate_when_data_is_unavailable() -> None:
+    from app.scoring.scans import signal_lifecycle
+
+    assert signal_lifecycle("matched", None) == "confirmed"
+    assert signal_lifecycle("no_match", "matched") == "invalidated"
+    assert signal_lifecycle("unavailable", "matched") == "unavailable"
+    assert signal_lifecycle("no_match", "no_match") == "not_matched"
+    assert signal_lifecycle("developing", None) == "developing"
+    assert signal_lifecycle("developing", "matched") == "weakening"
+    assert signal_lifecycle("no_match", "developing") == "invalidated"
+
+
+def test_developing_requires_explicit_sufficient_available_conditions() -> None:
+    from app.scoring.rules import scan_status
+
+    evidence = [{"result": result} for result in ("pass", "pass", "fail")]
+    assert scan_status({"status": "no_match", "evidence": evidence}) == "developing"
+    evidence[-1]["result"] = "unavailable"
+    assert scan_status({"status": "unavailable", "evidence": evidence}) == "unavailable"
+    assert scan_status({"status": "no_match", "evidence": evidence[:2]}) == "no_match"

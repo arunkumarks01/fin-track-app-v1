@@ -129,6 +129,9 @@ describe("parseCoverage", () => {
   it("counts symbols with data and keeps the gate verdict honest", () => {
     expect(parseCoverage(COVERAGE)).toEqual({
       passed: false,
+      marketCurrent: null,
+      readyForSignals: null,
+      current: null,
       asOfSession: "2026-11-19",
       failures: COVERAGE.failures,
       symbols: 5,
@@ -139,6 +142,18 @@ describe("parseCoverage", () => {
       quarantined: 1,
       duplicateDates: 0,
     });
+  });
+
+  it("keeps daily historical coverage separate from current signal readiness", () => {
+    expect(
+      parseCoverage({
+        ...COVERAGE,
+        passed: true,
+        market_current: false,
+        ready_for_signals: false,
+        summary: { ...COVERAGE.summary, current: 2 },
+      }),
+    ).toMatchObject({ passed: true, marketCurrent: false, readyForSignals: false, current: 2 });
   });
 
   it.each([{}, { ...COVERAGE, summary: null }, { ...COVERAGE, passed: "no" }])(

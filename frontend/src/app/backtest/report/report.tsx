@@ -69,15 +69,22 @@ function StrategyCards({ rows }: { rows: SummaryRow[] }) {
               {STRATEGY_META[id]}
             </p>
             <div className="flex items-baseline gap-1.5">
-              <span className={`text-xl font-bold tabular-nums ${totalNet >= 0 ? "text-gain" : "text-loss"}`}>
+              <span
+                className={`text-xl font-bold tabular-nums ${totalNet >= 0 ? "text-gain" : "text-loss"}`}
+              >
                 {totalNet >= 0 ? "▲" : "▼"} {formatRupees(Math.abs(totalNet))}
               </span>
               <span className="text-xs text-muted-foreground">total · {subset.length} stocks</span>
             </div>
             <div className="text-xs text-muted-foreground space-y-0.5">
-              <div>{profitable}/{subset.length} profitable ({Math.round(100 * profitable / subset.length)}%)</div>
+              <div>
+                {profitable}/{subset.length} profitable (
+                {Math.round((100 * profitable) / subset.length)}%)
+              </div>
               <div>avg {fmt(Math.round(avgNet))}</div>
-              <div className="text-gain truncate">best: {best.symbol.replace("NSE:", "")} {fmt(best.net)}</div>
+              <div className="text-gain truncate">
+                best: {best.symbol.replace("NSE:", "")} {fmt(best.net)}
+              </div>
             </div>
           </div>
         );
@@ -147,8 +154,11 @@ function FilterBar({
         />
         <div className="flex gap-1">
           {(["all", "profit", "loss"] as const).map((v) => (
-            <button key={v} onClick={() => setF({ result: v, page: 0 })}
-              className={f.result === v ? btnOn : btnOff}>
+            <button
+              key={v}
+              onClick={() => setF({ result: v, page: 0 })}
+              className={f.result === v ? btnOn : btnOff}
+            >
               {v === "all" ? "All" : v === "profit" ? "▲ Profit" : "▼ Loss"}
             </button>
           ))}
@@ -156,8 +166,11 @@ function FilterBar({
         <div className="flex items-center gap-1 ml-auto">
           <span className="text-xs text-muted-foreground">Min trades:</span>
           {[0, 3, 5, 10].map((n) => (
-            <button key={n} onClick={() => setF({ minTrades: n, page: 0 })}
-              className={f.minTrades === n ? btnOn : btnOff}>
+            <button
+              key={n}
+              onClick={() => setF({ minTrades: n, page: 0 })}
+              className={f.minTrades === n ? btnOn : btnOff}
+            >
               {n === 0 ? "Any" : `${n}+`}
             </button>
           ))}
@@ -167,11 +180,18 @@ function FilterBar({
       {/* Strategy filter */}
       <div className="flex flex-wrap gap-1.5 items-center">
         <span className="text-xs text-muted-foreground font-medium">Strategy:</span>
-        <button onClick={() => setF({ strategies: [], page: 0 })}
-          className={f.strategies.length === 0 ? btnOn : btnOff}>All</button>
+        <button
+          onClick={() => setF({ strategies: [], page: 0 })}
+          className={f.strategies.length === 0 ? btnOn : btnOff}
+        >
+          All
+        </button>
         {STRATEGIES.map((id) => (
-          <button key={id} onClick={() => toggleStrategy(id)}
-            className={activeStrats.includes(id) && f.strategies.length > 0 ? btnOn : btnOff}>
+          <button
+            key={id}
+            onClick={() => toggleStrategy(id)}
+            className={activeStrats.includes(id) && f.strategies.length > 0 ? btnOn : btnOff}
+          >
             {STRATEGY_META[id]}
           </button>
         ))}
@@ -181,13 +201,25 @@ function FilterBar({
       {allSectors.length > 0 && (
         <div className="flex flex-wrap gap-1.5 items-center">
           <span className="text-xs text-muted-foreground font-medium">Sector:</span>
-          <button onClick={() => setF({ sectors: [], page: 0 })}
-            className={f.sectors.length === 0 ? btnOn : btnOff}>All</button>
+          <button
+            onClick={() => setF({ sectors: [], page: 0 })}
+            className={f.sectors.length === 0 ? btnOn : btnOff}
+          >
+            All
+          </button>
           {allSectors.map((s) => (
-            <button key={s} onClick={() => {
-              const next = f.sectors.includes(s) ? f.sectors.filter((x) => x !== s) : [...f.sectors, s];
-              setF({ sectors: next, page: 0 });
-            }} className={f.sectors.includes(s) ? btnOn : btnOff}>{s}</button>
+            <button
+              key={s}
+              onClick={() => {
+                const next = f.sectors.includes(s)
+                  ? f.sectors.filter((x) => x !== s)
+                  : [...f.sectors, s];
+                setF({ sectors: next, page: 0 });
+              }}
+              className={f.sectors.includes(s) ? btnOn : btnOff}
+            >
+              {s}
+            </button>
           ))}
         </div>
       )}
@@ -195,19 +227,24 @@ function FilterBar({
       {/* Sort controls */}
       <div className="flex flex-wrap gap-1.5 items-center">
         <span className="text-xs text-muted-foreground font-medium">Sort:</span>
-        {(["net", "netPct", "trades", "winPct", "profitFactor", "maxDrawdown"] as SortKey[]).map((key) => {
-          const labels: Record<string, string> = {
-            net: "Net ₹", netPct: "Net %", trades: "Trades",
-            winPct: "Win %", profitFactor: "PF", maxDrawdown: "Drawdown",
-          };
-          const active = f.sort === key;
-          return (
-            <button key={key} onClick={() => sortToggle(key)}
-              className={active ? btnOn : btnOff}>
-              {labels[key]} {active ? (f.dir === "desc" ? "↓" : "↑") : ""}
-            </button>
-          );
-        })}
+        {(["net", "netPct", "trades", "winPct", "profitFactor", "maxDrawdown"] as SortKey[]).map(
+          (key) => {
+            const labels: Record<string, string> = {
+              net: "Net ₹",
+              netPct: "Net %",
+              trades: "Trades",
+              winPct: "Win %",
+              profitFactor: "PF",
+              maxDrawdown: "Drawdown",
+            };
+            const active = f.sort === key;
+            return (
+              <button key={key} onClick={() => sortToggle(key)} className={active ? btnOn : btnOff}>
+                {labels[key]} {active ? (f.dir === "desc" ? "↓" : "↑") : ""}
+              </button>
+            );
+          },
+        )}
         <span className="ml-auto text-xs text-muted-foreground">
           Showing {shown} of {total}
         </span>
@@ -279,16 +316,24 @@ function ResultsTable({
                     {fmtPct(r.netPct)}
                   </td>
                   <td className="px-3 py-2 tabular-nums">{r.trades ?? "—"}</td>
-                  <td className={`px-3 py-2 tabular-nums ${r.winPct != null ? (r.winPct >= 50 ? "text-gain" : r.winPct < 35 ? "text-loss" : "") : "text-muted-foreground"}`}>
+                  <td
+                    className={`px-3 py-2 tabular-nums ${r.winPct != null ? (r.winPct >= 50 ? "text-gain" : r.winPct < 35 ? "text-loss" : "") : "text-muted-foreground"}`}
+                  >
                     {r.winPct != null ? `${r.winPct.toFixed(0)}%` : "—"}
                     {r.wins != null && r.losses != null ? (
-                      <span className="ml-1 text-xs text-muted-foreground">({r.wins}W/{r.losses}L)</span>
+                      <span className="ml-1 text-xs text-muted-foreground">
+                        ({r.wins}W/{r.losses}L)
+                      </span>
                     ) : null}
                   </td>
-                  <td className={`px-3 py-2 tabular-nums ${pf != null ? (pf >= 1.5 ? "text-gain" : pf < 1 ? "text-loss" : "") : "text-muted-foreground"}`}>
+                  <td
+                    className={`px-3 py-2 tabular-nums ${pf != null ? (pf >= 1.5 ? "text-gain" : pf < 1 ? "text-loss" : "") : "text-muted-foreground"}`}
+                  >
                     {pf != null ? pf.toFixed(2) : "—"}
                   </td>
-                  <td className={`px-3 py-2 tabular-nums ${dd != null && dd > 0.2 ? "text-warn" : "text-muted-foreground"}`}>
+                  <td
+                    className={`px-3 py-2 tabular-nums ${dd != null && dd > 0.2 ? "text-warn" : "text-muted-foreground"}`}
+                  >
                     {dd != null ? formatPct(100 * dd, 1) : "—"}
                   </td>
                   <td className="px-3 py-2 text-xs text-muted-foreground">
@@ -298,7 +343,11 @@ function ResultsTable({
               );
             })}
             {pageRows.length === 0 && (
-              <tr><td colSpan={9} className="px-3 py-8 text-center text-muted-foreground">No runs match the current filters.</td></tr>
+              <tr>
+                <td colSpan={9} className="px-3 py-8 text-center text-muted-foreground">
+                  No runs match the current filters.
+                </td>
+              </tr>
             )}
           </tbody>
         </table>
@@ -311,21 +360,33 @@ function ResultsTable({
             Page {page + 1} of {pages} · {total} total rows
           </span>
           <div className="flex gap-1">
-            <button disabled={page === 0}
+            <button
+              disabled={page === 0}
               onClick={() => setPage(page - 1)}
-              className="rounded border px-3 py-1 text-xs disabled:opacity-40 hover:bg-muted">← Prev</button>
+              className="rounded border px-3 py-1 text-xs disabled:opacity-40 hover:bg-muted"
+            >
+              ← Prev
+            </button>
             {Array.from({ length: Math.min(pages, 7) }, (_, i) => {
-              const p = pages <= 7 ? i : page < 4 ? i : page > pages - 5 ? pages - 7 + i : page - 3 + i;
+              const p =
+                pages <= 7 ? i : page < 4 ? i : page > pages - 5 ? pages - 7 + i : page - 3 + i;
               return (
-                <button key={p} onClick={() => setPage(p)}
-                  className={`rounded border px-3 py-1 text-xs ${p === page ? "bg-primary text-primary-foreground border-primary" : "hover:bg-muted"}`}>
+                <button
+                  key={p}
+                  onClick={() => setPage(p)}
+                  className={`rounded border px-3 py-1 text-xs ${p === page ? "bg-primary text-primary-foreground border-primary" : "hover:bg-muted"}`}
+                >
                   {p + 1}
                 </button>
               );
             })}
-            <button disabled={page >= pages - 1}
+            <button
+              disabled={page >= pages - 1}
               onClick={() => setPage(page + 1)}
-              className="rounded border px-3 py-1 text-xs disabled:opacity-40 hover:bg-muted">Next →</button>
+              className="rounded border px-3 py-1 text-xs disabled:opacity-40 hover:bg-muted"
+            >
+              Next →
+            </button>
           </div>
         </div>
       )}
@@ -337,7 +398,7 @@ function ResultsTable({
 // Monthly P&L heatmap
 // ---------------------------------------------------------------------------
 
-const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function MonthlyHeatmap({ rows, strategies }: { rows: MonthlyRow[]; strategies: string[] }) {
   // Filter to selected strategies (empty = all)
@@ -356,7 +417,7 @@ function MonthlyHeatmap({ rows, strategies }: { rows: MonthlyRow[]; strategies: 
 
   function cellStyle(val: number | undefined) {
     if (val == null || val === 0) return { backgroundColor: "transparent" };
-    const alpha = Math.min(0.9, 0.15 + 0.75 * Math.abs(val) / maxAbs);
+    const alpha = Math.min(0.9, 0.15 + (0.75 * Math.abs(val)) / maxAbs);
     return val > 0
       ? { backgroundColor: `rgba(34,197,94,${alpha.toFixed(2)})` }
       : { backgroundColor: `rgba(239,68,68,${alpha.toFixed(2)})` };
@@ -369,14 +430,20 @@ function MonthlyHeatmap({ rows, strategies }: { rows: MonthlyRow[]; strategies: 
     <div className="rounded-xl border bg-card">
       <div className="px-4 pt-3 pb-1">
         <p className="text-sm font-semibold">Monthly realized P&amp;L</p>
-        <p className="text-xs text-muted-foreground">Aggregated across filtered strategies · paisa → ₹ display</p>
+        <p className="text-xs text-muted-foreground">
+          Aggregated across filtered strategies · paisa → ₹ display
+        </p>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr>
               <th className={`${th} text-left`}>Year</th>
-              {MONTHS.map((m) => <th key={m} className={th}>{m}</th>)}
+              {MONTHS.map((m) => (
+                <th key={m} className={th}>
+                  {m}
+                </th>
+              ))}
               <th className={th}>Total</th>
             </tr>
           </thead>
@@ -392,11 +459,17 @@ function MonthlyHeatmap({ rows, strategies }: { rows: MonthlyRow[]; strategies: 
                   <td className={`${td} text-left font-medium`}>{yr}</td>
                   {vals.map((v, i) => (
                     <td key={i} className={td} style={cellStyle(v)}>
-                      {v == null ? "" : v === 0 ? "—" : (v > 0 ? "▲" : "▼") + " " + formatRupees(Math.abs(v))}
+                      {v == null
+                        ? ""
+                        : v === 0
+                          ? "—"
+                          : (v > 0 ? "▲" : "▼") + " " + formatRupees(Math.abs(v))}
                     </td>
                   ))}
                   <td className={`${td} font-medium border-l`} style={cellStyle(rowTotal)}>
-                    {rowTotal === 0 ? "—" : (rowTotal > 0 ? "▲" : "▼") + " " + formatRupees(Math.abs(rowTotal))}
+                    {rowTotal === 0
+                      ? "—"
+                      : (rowTotal > 0 ? "▲" : "▼") + " " + formatRupees(Math.abs(rowTotal))}
                   </td>
                 </tr>
               );
@@ -405,11 +478,19 @@ function MonthlyHeatmap({ rows, strategies }: { rows: MonthlyRow[]; strategies: 
             <tr className="border-t bg-muted/30">
               <td className={`${td} text-left font-semibold text-muted-foreground`}>Avg</td>
               {MONTHS.map((_, i) => {
-                const vals = years.map((yr) => byMonth[`${yr}-${String(i + 1).padStart(2, "0")}`]).filter((v) => v != null) as number[];
-                const avg = vals.length ? Math.round(vals.reduce((s, v) => s + v, 0) / vals.length) : undefined;
+                const vals = years
+                  .map((yr) => byMonth[`${yr}-${String(i + 1).padStart(2, "0")}`])
+                  .filter((v) => v != null) as number[];
+                const avg = vals.length
+                  ? Math.round(vals.reduce((s, v) => s + v, 0) / vals.length)
+                  : undefined;
                 return (
                   <td key={i} className={td} style={cellStyle(avg)}>
-                    {avg == null ? "" : avg === 0 ? "—" : (avg > 0 ? "▲" : "▼") + " " + formatRupees(Math.abs(avg))}
+                    {avg == null
+                      ? ""
+                      : avg === 0
+                        ? "—"
+                        : (avg > 0 ? "▲" : "▼") + " " + formatRupees(Math.abs(avg))}
                   </td>
                 );
               })}
@@ -486,14 +567,37 @@ export function BacktestReport() {
     rows = [...rows].sort((a, b) => {
       let va: number, vb: number;
       switch (f.sort) {
-        case "net": va = a.net ?? -Infinity; vb = b.net ?? -Infinity; break;
-        case "netPct": va = a.netPct ?? -Infinity; vb = b.netPct ?? -Infinity; break;
-        case "trades": va = a.trades ?? 0; vb = b.trades ?? 0; break;
-        case "winPct": va = a.winPct ?? -1; vb = b.winPct ?? -1; break;
-        case "profitFactor": va = a.profitFactor ?? 0; vb = b.profitFactor ?? 0; break;
-        case "maxDrawdown": va = a.maxDrawdown ?? 0; vb = b.maxDrawdown ?? 0; break;
-        case "symbol": return f.dir === "desc" ? b.symbol.localeCompare(a.symbol) : a.symbol.localeCompare(b.symbol);
-        default: va = 0; vb = 0;
+        case "net":
+          va = a.net ?? -Infinity;
+          vb = b.net ?? -Infinity;
+          break;
+        case "netPct":
+          va = a.netPct ?? -Infinity;
+          vb = b.netPct ?? -Infinity;
+          break;
+        case "trades":
+          va = a.trades ?? 0;
+          vb = b.trades ?? 0;
+          break;
+        case "winPct":
+          va = a.winPct ?? -1;
+          vb = b.winPct ?? -1;
+          break;
+        case "profitFactor":
+          va = a.profitFactor ?? 0;
+          vb = b.profitFactor ?? 0;
+          break;
+        case "maxDrawdown":
+          va = a.maxDrawdown ?? 0;
+          vb = b.maxDrawdown ?? 0;
+          break;
+        case "symbol":
+          return f.dir === "desc"
+            ? b.symbol.localeCompare(a.symbol)
+            : a.symbol.localeCompare(b.symbol);
+        default:
+          va = 0;
+          vb = 0;
       }
       return f.dir === "desc" ? vb - va : va - vb;
     });
@@ -502,7 +606,7 @@ export function BacktestReport() {
   }, [allRows, f]);
 
   return (
-    <div className="flex w-full flex-col gap-5 p-4 sm:p-6">
+    <div className="flex w-full flex-col gap-5">
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
@@ -528,7 +632,13 @@ export function BacktestReport() {
       {allRows.length > 0 && (
         <>
           {/* Filter bar */}
-          <FilterBar f={f} setF={setF} total={filtered.length} shown={Math.min(filtered.length, PAGE_SIZE)} allSectors={allSectors} />
+          <FilterBar
+            f={f}
+            setF={setF}
+            total={filtered.length}
+            shown={Math.min(filtered.length, PAGE_SIZE)}
+            allSectors={allSectors}
+          />
 
           {/* Strategy summary cards — update when filters change */}
           <StrategyCards rows={filtered} />
@@ -541,10 +651,7 @@ export function BacktestReport() {
             <p className="text-loss text-sm">Monthly data unavailable: {qMonthly.error.message}</p>
           )}
           {qMonthly.data && qMonthly.data.length > 0 && (
-            <MonthlyHeatmap
-              rows={qMonthly.data}
-              strategies={f.strategies}
-            />
+            <MonthlyHeatmap rows={qMonthly.data} strategies={f.strategies} />
           )}
 
           {/* Table */}
@@ -561,15 +668,25 @@ export function BacktestReport() {
 
       {/* Key for colour coding */}
       <div className="rounded-xl border bg-card/50 px-5 py-4 text-xs text-muted-foreground grid gap-1 sm:grid-cols-3">
-        <div><span className="text-gain font-medium">Win % ≥ 50%</span> · green</div>
-        <div><span className="text-loss font-medium">Win % &lt; 35%</span> · red</div>
-        <div><span className="text-warn font-medium">Max DD &gt; 20%</span> · amber</div>
-        <div><span className="font-medium">PF ≥ 1.5</span> · green · <span className="font-medium">PF &lt; 1</span> · red</div>
+        <div>
+          <span className="text-gain font-medium">Win % ≥ 50%</span> · green
+        </div>
+        <div>
+          <span className="text-loss font-medium">Win % &lt; 35%</span> · red
+        </div>
+        <div>
+          <span className="text-warn font-medium">Max DD &gt; 20%</span> · amber
+        </div>
+        <div>
+          <span className="font-medium">PF ≥ 1.5</span> · green ·{" "}
+          <span className="font-medium">PF &lt; 1</span> · red
+        </div>
         <div>Net % = net P&amp;L ÷ capital × 100</div>
         <div>PF = gross profit ÷ gross loss (closed trades only)</div>
         <div className="sm:col-span-3 text-xs mt-1 border-t pt-2">
-          Each stock starts from its earliest available date with 253 warmup bars (listing + ~1 trading year),
-          floored at 2018-04-01 (NSE archive verified). Period column shows the actual study window per row.
+          Each stock starts from its earliest available date with 253 warmup bars (listing + ~1
+          trading year), floored at 2018-04-01 (NSE archive verified). Period column shows the
+          actual study window per row.
         </div>
       </div>
     </div>

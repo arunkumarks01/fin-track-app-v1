@@ -6,9 +6,9 @@ leave everyone low, and the 2026 closing auction rolled out per instrument: 375 
 on 2026-08-03 for 206 equities, later for 12 more, never for indices).
 
   norm      mode of the instrument's first INTRADAY_NORM_BASELINE_SESSIONS sessions; it is
-            re-baselined only on a PERSISTENT step-change — a new length held for
-            INTRADAY_NORM_STEP_SESSIONS consecutive sessions becomes the norm from its first
-            session (the auction switch is a new normal, not a gap; a week-long feed gap isn't)
+            re-baselined on a persistent step-change. A shorter session needs
+            INTRADAY_NORM_STEP_SESSIONS consecutive days, while a longer session needs
+            three: a feed outage can remove bars but cannot add a regular extended session.
   market-wide short day
             ≥ INTRADAY_MARKET_SHORT_SHARE of an exchange's judged instruments (at least
             INTRADAY_MARKET_MIN_INSTRUMENTS) are below their own norm that day (outage,
@@ -54,8 +54,9 @@ def instrument_norms(counts: Sequence[int], rules: CalendarRules) -> list[int | 
     norm = max(v for v, k in base if k == top)  # ties → the longer session
     out: list[int | None] = []
     for i, c in enumerate(counts):
-        window = counts[i : i + rules.step_sessions]
-        if c != norm and len(window) == rules.step_sessions and all(x == c for x in window):
+        step = min(3, rules.step_sessions) if c > norm else rules.step_sessions
+        window = counts[i : i + step]
+        if c != norm and len(window) == step and all(x == c for x in window):
             norm = c
         out.append(norm)
     return out

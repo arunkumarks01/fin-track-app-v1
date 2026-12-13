@@ -11,6 +11,16 @@ from typing import Any, Literal
 
 OptionType = Literal["CE", "PE"]
 _DAYS_PER_YEAR = 365  # ACT/365 fixed
+LiquidityAssessment = Literal["good", "adequate", "thin", "unavailable"]
+
+# Liquidity thresholds for the qualitative read below. These are fixed constants rather than
+# configuration because this fork's scope excludes app/core/config.py (a sibling workstream
+# owns it concurrently); a follow-up should move them to Settings
+# (e.g. ANALYTICS_LIQUIDITY_TIGHT_SPREAD_BPS / _WIDE_SPREAD_BPS / _MIN_OI_GOOD / _MIN_OI_ADEQUATE).
+_LIQUIDITY_TIGHT_SPREAD_BPS = 150
+_LIQUIDITY_WIDE_SPREAD_BPS = 500
+_LIQUIDITY_MIN_OI_GOOD = 2000
+_LIQUIDITY_MIN_OI_ADEQUATE = 500
 
 
 @dataclass(frozen=True)
@@ -141,6 +151,36 @@ def iv_rank(current: float | None, history: Sequence[float], minimum: int) -> fl
     return 100 * (current - low) / (high - low) if high > low else None
 
 
+def liquidity_assessment(contract: Contract) -> dict[str, Any]:
+    """A qualitative liquidity read from the two-sided quote spread and open interest.
+
+    Never from open interest alone — a wide-but-quoted strike with large OI is not liquid
+    to actually trade. Either input missing leaves the assessment "unavailable", never a
+    guess (honest surfaces).
+    """
+    spread_bps = None
+    bid, ask = contract.bids, contract.asks
+    if bid is not None and ask is not None and 0 < bid <= ask:
+        mid = (bid + ask) / 2
+        spread_bps = round((ask - bid) / mid * 10000, 1) if mid else None
+    oi = contract.oi
+    assessment: LiquidityAssessment
+    if spread_bps is None or oi is None:
+        assessment = "unavailable"
+    elif spread_bps <= _LIQUIDITY_TIGHT_SPREAD_BPS and oi >= _LIQUIDITY_MIN_OI_GOOD:
+        assessment = "good"
+    elif spread_bps <= _LIQUIDITY_WIDE_SPREAD_BPS and oi >= _LIQUIDITY_MIN_OI_ADEQUATE:
+        assessment = "adequate"
+    else:
+        assessment = "thin"
+    return {
+        "spread_bps": spread_bps,
+        "oi": oi,
+        "volume": contract.volume,
+        "assessment": assessment,
+    }
+
+
 def _pairs(contracts: Sequence[Contract]) -> dict[int, dict[OptionType, Contract]]:
     grouped: dict[int, dict[OptionType, Contract]] = defaultdict(dict)
     for contract in contracts:
@@ -256,9 +296,17 @@ def expiry_analytics(
                 "type": contract.kind,
                 "bid_paisa": contract.bids,
                 "ask_paisa": contract.asks,
+                "bid_ask_spread_paisa": (
+                    contract.asks - contract.bids
+                    if contract.bids is not None
+                    and contract.asks is not None
+                    and contract.asks >= contract.bids
+                    else None
+                ),
                 "midpoint_twice_paisa": mid,
                 "oi": contract.oi,
                 "volume": contract.volume,
+                "liquidity": liquidity_assessment(contract),
                 "previous_snapshot_oi": before_oi,
                 "oi_change": change,
                 "premium_change_twice_paisa": premium_change,

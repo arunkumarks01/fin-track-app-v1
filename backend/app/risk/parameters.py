@@ -31,3 +31,11 @@ class RiskParameters(BaseModel, frozen=True):
     fixed_lots: int = Field(default=1, ge=1, le=10_000)
     kelly_min_days: int = Field(default=180, ge=180, le=3650)
     kelly_fraction_bps: int = Field(default=2500, ge=1, le=10_000)
+    # --- real (Kite) position monitoring — these positions carry no FinTrack trade plan of
+    # their own, so thresholds here apply only when no explicit stop was recorded for a
+    # position (app.kite_position_plans). ---
+    live_default_stop_loss_bps: int = Field(default=1000, ge=1, le=10_000)
+    live_concentration_warn_bps: int | None = Field(default=3000, ge=1, le=10_000)
+    live_overnight_notional_warn_bps: int | None = Field(default=5000, ge=1, le=10_000)
+    live_signal_lookback_days: int = Field(default=5, ge=1, le=60)
+    live_scenario_bumps_pct: list[int] = Field(default_factory=lambda: [-5, -2, -1, 1, 2, 5])

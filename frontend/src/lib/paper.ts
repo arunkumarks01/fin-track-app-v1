@@ -98,7 +98,8 @@ export async function paperOverview(id: number) {
       day: text(p.mark_day),
     })),
     orders: rows(body.orders).map((o) => {
-      const instr = o.instruction && typeof o.instruction === "object" ? record(o.instruction) : null;
+      const instr =
+        o.instruction && typeof o.instruction === "object" ? record(o.instruction) : null;
       return {
         id: integer(o.id),
         symbol: text(o.symbol),
@@ -174,12 +175,24 @@ export function paperControls(change: { paused?: boolean; killed?: boolean }, to
 
 // ─── journal ──────────────────────────────────────────────────────────────────
 
+export type DecisionQuality = "good" | "neutral" | "poor";
+
+function decisionQuality(value: unknown): DecisionQuality | null {
+  if (value == null) return null;
+  if (value === "good" || value === "neutral" || value === "poor") return value;
+  throw new Error("Invalid decision quality.");
+}
+
 export type JournalEntry = {
   id: number;
   symbol: string;
   open_day: string;
   thesis: string;
   review: string | null;
+  // Decision quality is the user's own contemporaneous-knowledge judgement of the DECISION,
+  // kept distinct from the position's P&L — a good decision can still lose money.
+  decision_quality: DecisionQuality | null;
+  decision_quality_note: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -192,6 +205,9 @@ function journalEntry(value: unknown): JournalEntry {
     open_day: text(row.open_day),
     thesis: text(row.thesis),
     review: row.review == null ? null : text(row.review),
+    decision_quality: decisionQuality(row.decision_quality),
+    decision_quality_note:
+      row.decision_quality_note == null ? null : text(row.decision_quality_note),
     created_at: text(row.created_at),
     updated_at: text(row.updated_at),
   };
@@ -209,14 +225,90 @@ export async function upsertJournalEntry(
   thesis: string | null,
   review: string | null,
   token: string,
+  decisionQualityValue?: DecisionQuality | null,
+  decisionQualityNote?: string | null,
 ): Promise<JournalEntry> {
   const body = await request(
     `/accounts/${accountId}/journal`,
     "PUT",
-    { symbol, open_day: openDay, thesis, review },
+    {
+      symbol,
+      open_day: openDay,
+      thesis,
+      review,
+      decision_quality: decisionQualityValue ?? null,
+      decision_quality_note: decisionQualityNote ?? null,
+    },
     token,
   );
   return journalEntry(body);
+}
+
+export type JournalEvidence = {
+  id: number;
+  captured_at: string;
+  source: string;
+  note: string;
+};
+
+function journalEvidence(value: unknown): JournalEvidence {
+  const row = record(value);
+  return {
+    id: integer(row.id),
+    captured_at: text(row.captured_at),
+    source: text(row.source),
+    note: text(row.note),
+  };
+}
+
+export async function fetchJournalEvidence(
+  accountId: number,
+  journalId: number,
+): Promise<JournalEvidence[]> {
+  const body = await request(`/accounts/${accountId}/journal/${journalId}/evidence`);
+  return rows(body.entries).map(journalEvidence);
+}
+
+export async function addJournalEvidence(
+  accountId: number,
+  journalId: number,
+  source: string,
+  note: string,
+  token: string,
+): Promise<JournalEvidence> {
+  const body = await request(
+    `/accounts/${accountId}/journal/${journalId}/evidence`,
+    "POST",
+    { source, note },
+    token,
+  );
+  return journalEvidence(body);
+}
+
+export type MissedOpportunity = {
+  symbol: string;
+  signal_day: string;
+  first_confirmed_at: string;
+};
+
+function missedOpportunity(value: unknown): MissedOpportunity {
+  const row = record(value);
+  return {
+    symbol: text(row.symbol),
+    signal_day: text(row.signal_day),
+    first_confirmed_at: text(row.first_confirmed_at),
+  };
+}
+
+export async function fetchMissedOpportunities(accountId: number): Promise<{
+  entries: MissedOpportunity[];
+  note: string | null;
+}> {
+  const body = await request(`/accounts/${accountId}/journal-missed-opportunities`);
+  return {
+    entries: rows(body.entries).map(missedOpportunity),
+    note: optional(body.note),
+  };
 }
 
 export type PaperOverview = Awaited<ReturnType<typeof paperOverview>>;

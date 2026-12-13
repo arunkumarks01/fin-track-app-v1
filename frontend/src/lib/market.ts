@@ -59,7 +59,9 @@ export async function fetchLatest1mClose(symbol: string): Promise<LatestIntraday
   const q = new URLSearchParams({ symbol, interval: "1m", count: "1" });
   const res = await fetch(`/api/data/candles?${q}`, { cache: "no-store" });
   if (!res.ok) return null;
-  const body = await res.json().catch(() => null) as { bars?: { c?: unknown; t?: unknown }[] } | null;
+  const body = (await res.json().catch(() => null)) as {
+    bars?: { c?: unknown; t?: unknown }[];
+  } | null;
   const bar = body?.bars?.at(-1);
   if (typeof bar?.c !== "number" || typeof bar?.t !== "number") return null;
   const opt: Intl.DateTimeFormatOptions = { timeZone: "Asia/Kolkata", dateStyle: "short" };

@@ -194,7 +194,7 @@ async def test_session_calendar_derived_from_benchmark(pool: Any, db: Any, test_
 async def test_budget_fails_closed_before_any_fetch(pool: Any, db: Any, test_dsn: str) -> None:
     src = full_source()
     report = await run_intraday_backfill(
-        pool, src, settings_for(test_dsn, intraday_db_budget_gb=0.001), FrozenClock(EVENING)
+        pool, src, settings_for(test_dsn, intraday_recent_budget_gb=0.001), FrozenClock(EVENING)
     )
     assert report.stopped_reason is not None
     assert "disk budget reached" in report.stopped_reason

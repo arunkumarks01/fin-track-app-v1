@@ -5,16 +5,35 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.backtest.event_study import (
+    EVENT_STUDY_CATALOG,
+    closing_momentum_study,
+    day_of_week_effect_study,
+    ema_extension_study,
+    overnight_gap_study,
+    retest_study,
+    rsi_extension_study,
+)
+from app.backtest.history import verified_daily_history
 from app.backtest.monthly import monthly_pnl
 from app.backtest.service import run_study
 from app.backtest.strategies import DAILY_LONG_BASELINES
 
 router = APIRouter(prefix="/api/backtest")
+
+
+async def _verified_bars(request: Request, symbol: str, start_day: date, end_day: date) -> Any:
+    if start_day >= end_day:
+        raise HTTPException(422, "start_day must be earlier than end_day")
+    async with request.app.state.pool.acquire() as conn:
+        if not await conn.fetchval("SELECT 1 FROM app.universe WHERE symbol=$1", symbol):
+            raise HTTPException(404, "Symbol is not in the stored universe")
+        return await verified_daily_history(conn, symbol, start_day, end_day)
 
 
 class StudyInput(BaseModel):
@@ -39,6 +58,162 @@ def decode(row: Any) -> dict[str, Any]:
 @router.get("/strategies")
 async def strategies() -> dict[str, Any]:
     return {"strategies": [asdict(spec) for spec in DAILY_LONG_BASELINES]}
+
+
+@router.get("/event-studies")
+async def event_study_catalog() -> dict[str, Any]:
+    """Every study's plain-English research question and parameters, inspectable before running."""
+    return {"studies": list(EVENT_STUDY_CATALOG)}
+
+
+@router.get("/event-studies/overnight-gap")
+async def overnight_gap(
+    request: Request,
+    start_day: date,
+    end_day: date,
+    symbol: str = Query(pattern=r"^NSE:[A-Z0-9&_.-]{1,64}$"),
+    friday_only: bool = False,
+    min_close_location: float = Query(default=0.0, ge=0.0, le=1.0),
+) -> dict[str, Any]:
+    """Descriptive close-to-open gap study; no implied option or trade profitability."""
+    bars, benchmark = await _verified_bars(request, symbol, start_day, end_day)
+    return {
+        "symbol": symbol,
+        "start_day": start_day,
+        "end_day": end_day,
+        **overnight_gap_study(
+            bars, benchmark, friday_only=friday_only, min_close_location=min_close_location
+        ),
+    }
+
+
+@router.get("/event-studies/rsi-extension")
+async def rsi_extension(
+    request: Request,
+    start_day: date,
+    end_day: date,
+    symbol: str = Query(pattern=r"^NSE:[A-Z0-9&_.-]{1,64}$"),
+    period: int = Query(default=14, ge=2, le=200),
+    direction: Literal["oversold", "overbought"] = "oversold",
+    threshold: float = Query(default=30.0, ge=0.0, le=100.0),
+    horizon_sessions: int = Query(default=1, ge=1, le=60),
+) -> dict[str, Any]:
+    """Descriptive forward-return study after an RSI extension; not a validated probability."""
+    bars, benchmark = await _verified_bars(request, symbol, start_day, end_day)
+    return {
+        "symbol": symbol,
+        "start_day": start_day,
+        "end_day": end_day,
+        **rsi_extension_study(
+            bars,
+            benchmark,
+            period=period,
+            direction=direction,
+            threshold=threshold,
+            horizon_sessions=horizon_sessions,
+        ),
+    }
+
+
+@router.get("/event-studies/ema-extension")
+async def ema_extension(
+    request: Request,
+    start_day: date,
+    end_day: date,
+    symbol: str = Query(pattern=r"^NSE:[A-Z0-9&_.-]{1,64}$"),
+    period: int = Query(default=20, ge=2, le=200),
+    extension_pct: float = Query(default=5.0, ge=0.0, le=100.0),
+    direction: Literal["above", "below"] = "above",
+    horizon_sessions: int = Query(default=1, ge=1, le=60),
+) -> dict[str, Any]:
+    """Descriptive forward-return study after an EMA extension; not a validated probability."""
+    bars, benchmark = await _verified_bars(request, symbol, start_day, end_day)
+    return {
+        "symbol": symbol,
+        "start_day": start_day,
+        "end_day": end_day,
+        **ema_extension_study(
+            bars,
+            benchmark,
+            period=period,
+            extension_pct=extension_pct,
+            direction=direction,
+            horizon_sessions=horizon_sessions,
+        ),
+    }
+
+
+@router.get("/event-studies/retest")
+async def retest(
+    request: Request,
+    start_day: date,
+    end_day: date,
+    symbol: str = Query(pattern=r"^NSE:[A-Z0-9&_.-]{1,64}$"),
+    lookback_sessions: int = Query(default=20, ge=2, le=252),
+    tolerance_pct: float = Query(default=1.0, ge=0.0, le=20.0),
+    level: Literal["high", "low"] = "high",
+    horizon_sessions: int = Query(default=1, ge=1, le=60),
+) -> dict[str, Any]:
+    """Descriptive forward-return study after a level retest; not a validated probability."""
+    bars, benchmark = await _verified_bars(request, symbol, start_day, end_day)
+    return {
+        "symbol": symbol,
+        "start_day": start_day,
+        "end_day": end_day,
+        **retest_study(
+            bars,
+            benchmark,
+            lookback_sessions=lookback_sessions,
+            tolerance_pct=tolerance_pct,
+            level=level,
+            horizon_sessions=horizon_sessions,
+        ),
+    }
+
+
+@router.get("/event-studies/closing-momentum")
+async def closing_momentum(
+    request: Request,
+    start_day: date,
+    end_day: date,
+    symbol: str = Query(pattern=r"^NSE:[A-Z0-9&_.-]{1,64}$"),
+    min_close_location: float = Query(default=0.8, ge=0.0, le=1.0),
+    horizon_sessions: int = Query(default=1, ge=1, le=60),
+) -> dict[str, Any]:
+    """Descriptive forward-return study after a strong close; not a validated probability."""
+    bars, benchmark = await _verified_bars(request, symbol, start_day, end_day)
+    return {
+        "symbol": symbol,
+        "start_day": start_day,
+        "end_day": end_day,
+        **closing_momentum_study(
+            bars,
+            benchmark,
+            min_close_location=min_close_location,
+            horizon_sessions=horizon_sessions,
+        ),
+    }
+
+
+@router.get("/event-studies/day-of-week")
+async def day_of_week(
+    request: Request,
+    start_day: date,
+    end_day: date,
+    symbol: str = Query(pattern=r"^NSE:[A-Z0-9&_.-]{1,64}$"),
+    signal_weekday: Literal["monday", "friday"] = "friday",
+    horizon_sessions: int = Query(default=1, ge=1, le=60),
+) -> dict[str, Any]:
+    """Descriptive Friday/Monday-effect forward-return study; not a validated probability."""
+    bars, benchmark = await _verified_bars(request, symbol, start_day, end_day)
+    return {
+        "symbol": symbol,
+        "start_day": start_day,
+        "end_day": end_day,
+        **day_of_week_effect_study(
+            bars, benchmark, signal_weekday=signal_weekday, horizon_sessions=horizon_sessions
+        ),
+    }
 
 
 @router.get("/runs")

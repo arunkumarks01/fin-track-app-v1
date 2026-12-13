@@ -42,11 +42,27 @@ function candidate(value: unknown) {
   const item = record(value);
   const conviction = record(item.conviction);
   const contract = item.contract == null ? null : record(item.contract);
+  const status = choice(item.status, ["matched", "no_match", "unavailable", "disabled"] as const);
+  // The backend evaluates the strict pass/fail `status` and, separately, a `scan_status`
+  // that recognises a near-miss as "developing" (the scanner's early-warning lifecycle
+  // state) — never a probability. Fall back to `status` when a caller (e.g. an older
+  // stored report) does not carry `scan_status`.
+  const lifecycle =
+    "scan_status" in item
+      ? choice(item.scan_status, [
+          "matched",
+          "developing",
+          "no_match",
+          "unavailable",
+          "disabled",
+        ] as const)
+      : status;
   return {
     id: text(item.id),
     tradePlan: parseTradePlan(item.trade_plan),
     name: text(item.name),
-    status: choice(item.status, ["matched", "no_match", "unavailable", "disabled"] as const),
+    status,
+    lifecycle,
     direction: choice(item.direction, ["long", "short"] as const),
     reason: item.reason == null ? null : text(item.reason),
     invalidation: item.invalidation === null ? null : text(item.invalidation),

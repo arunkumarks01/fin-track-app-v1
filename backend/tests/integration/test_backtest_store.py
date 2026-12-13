@@ -26,10 +26,14 @@ async def test_persists_replay_inputs_fills_equity_and_metrics(db: Any) -> None:
     await sync_universe(db, [UniverseMember(symbol, 1, "equity")], now)
     spec = daily_long_spec("rsi_bounce_long_v1")
     buy = Instruction(symbol=symbol, side="buy", kind="market", quantity=10)
+    # A sell that actually closes the position: calibration only records a RESOLVED outcome
+    # (`performance()`'s `closed_trades`), never an open mark-to-market.
+    sell = Instruction(symbol=symbol, side="sell", kind="market", quantity=10)
     result = replay(
         [
             Session(now.date(), Bar(10000, 10000, 10000, 10000, 100), buy),
-            Session(now.date().replace(day=25), Bar(10100, 10100, 10100, 10100, 100)),
+            Session(now.date().replace(day=25), Bar(10100, 10100, 10100, 10100, 100), sell),
+            Session(now.date().replace(day=26), Bar(10100, 10100, 10100, 10100, 100)),
         ],
         1_000_000,
         PaperParameters(slippage_bps=0, volume_bps=10_000),
@@ -40,11 +44,15 @@ async def test_persists_replay_inputs_fills_equity_and_metrics(db: Any) -> None:
         revision=spec.revision,
         symbol=symbol,
         start_day=now.date(),
-        end_day=now.date().replace(day=25),
+        end_day=now.date().replace(day=26),
         capital_paisa=1_000_000,
         assumptions={"spec": spec.id, "slippage_bps": 0},
         now=now,
     )
+    # Calibration's `available_at` must be strictly after the study's `evaluated_through`
+    # (end_day at midnight) — a look-ahead-bias guard — so it has to be later than `now`,
+    # which only anchors the replay's own session days.
+    available_at = now.replace(day=26)
     await save_result(
         db,
         run_id,
@@ -52,9 +60,9 @@ async def test_persists_replay_inputs_fills_equity_and_metrics(db: Any) -> None:
         performance(result, 1_000_000),
         strategy_id=spec.strategy_id,
         strategy_revision=spec.revision,
-        end_day=now.date().replace(day=25),
+        end_day=now.date().replace(day=26),
         cal_model_key="a" * 64,
-        now=now,
+        now=available_at,
     )
     run = await db.fetchrow("SELECT status,assumptions FROM app.backtest_runs WHERE id=$1", run_id)
     assert run["status"] == "completed"
@@ -66,8 +74,8 @@ async def test_persists_replay_inputs_fills_equity_and_metrics(db: Any) -> None:
     ending = await db.fetchval(
         "SELECT ending_equity_paisa FROM app.backtest_metrics WHERE run_id=$1", run_id
     )
-    assert equity_rows == 2
-    assert fill_rows == 1
+    assert equity_rows == 3
+    assert fill_rows == 2
     assert ending == result.equity_curve[-1]
     cal = await db.fetchrow(
         "SELECT observations, wins FROM app.scoring_calibrations WHERE strategy_id=$1",

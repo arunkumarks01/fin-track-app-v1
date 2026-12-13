@@ -75,7 +75,8 @@ const GLOSSARY: Term[] = [
     short: "Sell first, buy back cheaper later.",
     explain:
       "You sell an asset you don't own, hoping to buy it back at a lower price. If the price rises instead, your loss is theoretically unlimited.",
-    watch: "Short-selling equities in India requires F&O permissions. A short with no stop is a time bomb.",
+    watch:
+      "Short-selling equities in India requires F&O permissions. A short with no stop is a time bomb.",
   },
   {
     term: "Stop-loss",
@@ -125,7 +126,8 @@ const GLOSSARY: Term[] = [
     short: "Smoothed averages that define the trend.",
     explain:
       "EMA 50 tracks the medium-term trend (~10 weeks), EMA 200 the long-term (~9 months). Price above both = uptrend. Price below both = downtrend.",
-    watch: "Moving averages lag. They confirm a trend already in progress; they don't predict turns.",
+    watch:
+      "Moving averages lag. They confirm a trend already in progress; they don't predict turns.",
   },
   {
     term: "RSI",
@@ -133,7 +135,8 @@ const GLOSSARY: Term[] = [
     short: "Momentum oscillator, 0–100.",
     explain:
       "RSI above 60 = recent buying pressure is strong. Below 40 = selling pressure. It measures the speed of recent moves, not their size.",
-    watch: "RSI can stay above 70 for weeks in a strong trend. Never use RSI as a standalone signal.",
+    watch:
+      "RSI can stay above 70 for weeks in a strong trend. Never use RSI as a standalone signal.",
   },
   {
     term: "ATR",
@@ -305,8 +308,7 @@ const STRATEGIES: StrategyData[] = [
     entry:
       "On the close of the breakout candle, or on the first pullback to the broken level next session.",
     stop: "Below the base of the consolidation (prior support), plus 1× ATR buffer to avoid daily noise.",
-    target:
-      "The next significant resistance level, or 2–3× the ATR stop distance from entry.",
+    target: "The next significant resistance level, or 2–3× the ATR stop distance from entry.",
     invalidation:
       "Price closes back below the breakout level, or volume dries up immediately after the break.",
     visual: "breakout",
@@ -335,7 +337,8 @@ const STRATEGIES: StrategyData[] = [
     tagline: "Trade the first directional break of the day.",
     when: "A gap-open or news catalyst pre-open. Best on trending market days, not on flat, rangebound indices.",
     edge: "Institutions reveal their directional intent early. The opening range is price discovery — a clean break shows the winning side.",
-    entry: "Break of the first 15-minute high (long) or low (short), confirmed by above-average volume.",
+    entry:
+      "Break of the first 15-minute high (long) or low (short), confirmed by above-average volume.",
     stop: "The opposite end of the opening range.",
     target: "1× the opening range projected from the breakout point, or the prior day's range.",
     invalidation:
@@ -348,11 +351,7 @@ const STRATEGIES: StrategyData[] = [
 
 function BreakoutDiagram() {
   return (
-    <svg
-      viewBox="0 0 280 160"
-      className="w-full"
-      aria-label="Breakout trade setup diagram"
-    >
+    <svg viewBox="0 0 280 160" className="w-full" aria-label="Breakout trade setup diagram">
       {[40, 80, 120].map((y) => (
         <line
           key={y}
@@ -388,8 +387,24 @@ function BreakoutDiagram() {
         className="text-muted-foreground/40"
       />
       <rect x="170" y="30" width="10" height="20" className="fill-gain" rx="1" />
-      <line x1="175" y1="30" x2="175" y2="22" stroke="currentColor" strokeWidth="1.5" className="text-gain" />
-      <line x1="175" y1="50" x2="175" y2="58" stroke="currentColor" strokeWidth="1.5" className="text-gain" />
+      <line
+        x1="175"
+        y1="30"
+        x2="175"
+        y2="22"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        className="text-gain"
+      />
+      <line
+        x1="175"
+        y1="50"
+        x2="175"
+        y2="58"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        className="text-gain"
+      />
       <polyline
         points="180,32 200,26 220,20 240,15 260,10"
         fill="none"
@@ -432,11 +447,7 @@ function BreakoutDiagram() {
 
 function PullbackDiagram() {
   return (
-    <svg
-      viewBox="0 0 280 160"
-      className="w-full"
-      aria-label="Pullback trade setup diagram"
-    >
+    <svg viewBox="0 0 280 160" className="w-full" aria-label="Pullback trade setup diagram">
       {[40, 80, 120].map((y) => (
         <line
           key={y}
@@ -489,7 +500,13 @@ function PullbackDiagram() {
       <text x="22" y="97" fontSize="9" className="fill-gain/70" fontFamily="sans-serif">
         Support
       </text>
-      <circle cx="185" cy="100" r="4" className="fill-primary stroke-background" strokeWidth="1.5" />
+      <circle
+        cx="185"
+        cy="100"
+        r="4"
+        className="fill-primary stroke-background"
+        strokeWidth="1.5"
+      />
       <text x="190" y="104" fontSize="9" className="fill-primary" fontFamily="sans-serif">
         Entry
       </text>
@@ -532,11 +549,7 @@ function PullbackDiagram() {
 
 function OrbDiagram() {
   return (
-    <svg
-      viewBox="0 0 280 160"
-      className="w-full"
-      aria-label="Opening range breakout setup diagram"
-    >
+    <svg viewBox="0 0 280 160" className="w-full" aria-label="Opening range breakout setup diagram">
       {[40, 80, 120].map((y) => (
         <line
           key={y}
@@ -749,20 +762,15 @@ function GlossaryTab() {
     const q = search.toLowerCase();
     return (
       matchCat &&
-      (!q ||
-        item.term.toLowerCase().includes(q) ||
-        item.short.toLowerCase().includes(q))
+      (!q || item.term.toLowerCase().includes(q) || item.short.toLowerCase().includes(q))
     );
   });
 
-  const grouped = Object.keys(CAT_COLORS).reduce<Record<string, Term[]>>(
-    (acc, cat) => {
-      const items = filtered.filter((t) => t.category === cat);
-      if (items.length) acc[cat] = items;
-      return acc;
-    },
-    {},
-  );
+  const grouped = Object.keys(CAT_COLORS).reduce<Record<string, Term[]>>((acc, cat) => {
+    const items = filtered.filter((t) => t.category === cat);
+    if (items.length) acc[cat] = items;
+    return acc;
+  }, {});
 
   return (
     <div className="space-y-5">
@@ -811,9 +819,7 @@ function GlossaryTab() {
               <section key={cat}>
                 <div className="mb-2 flex items-center gap-2">
                   <span className={`size-2 rounded-full ${c.dot}`} />
-                  <h2
-                    className={`text-xs font-semibold uppercase tracking-widest ${c.text}`}
-                  >
+                  <h2 className={`text-xs font-semibold uppercase tracking-widest ${c.text}`}>
                     {cat}
                   </h2>
                 </div>
@@ -822,9 +828,7 @@ function GlossaryTab() {
                     <div
                       key={item.term}
                       className={`cursor-pointer overflow-hidden rounded-xl border transition-colors hover:border-opacity-60 ${c.border} bg-card`}
-                      onClick={() =>
-                        setOpen(open === item.term ? null : item.term)
-                      }
+                      onClick={() => setOpen(open === item.term ? null : item.term)}
                     >
                       <div className="flex items-start justify-between gap-2 p-3">
                         <div className="min-w-0">
@@ -846,9 +850,7 @@ function GlossaryTab() {
                         >
                           <p>{item.explain}</p>
                           <p className="text-xs text-muted-foreground">
-                            <span className="font-semibold text-foreground">
-                              Watch:{" "}
-                            </span>
+                            <span className="font-semibold text-foreground">Watch: </span>
                             {item.watch}
                           </p>
                         </div>
@@ -916,21 +918,15 @@ function StrategiesTab() {
           <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs">
             <div className="rounded-lg bg-loss/10 py-2">
               <p className="font-semibold text-loss">Stop</p>
-              <p className="mt-0.5 text-muted-foreground leading-tight">
-                Below base + 1× ATR
-              </p>
+              <p className="mt-0.5 text-muted-foreground leading-tight">Below base + 1× ATR</p>
             </div>
             <div className="rounded-lg bg-primary/10 py-2">
               <p className="font-semibold text-primary">Entry</p>
-              <p className="mt-0.5 text-muted-foreground leading-tight">
-                On confirmation
-              </p>
+              <p className="mt-0.5 text-muted-foreground leading-tight">On confirmation</p>
             </div>
             <div className="rounded-lg bg-gain/10 py-2">
               <p className="font-semibold text-gain">Target</p>
-              <p className="mt-0.5 text-muted-foreground leading-tight">
-                Next resistance
-              </p>
+              <p className="mt-0.5 text-muted-foreground leading-tight">Next resistance</p>
             </div>
           </div>
         </div>
@@ -956,14 +952,8 @@ function StrategiesTab() {
               { label: "Target", value: strategy.target, color: "text-gain" },
             ].map(({ label, value, color }) => (
               <div key={label}>
-                <p
-                  className={`text-xs font-semibold uppercase tracking-wide ${color}`}
-                >
-                  {label}
-                </p>
-                <p className="mt-0.5 text-sm leading-relaxed text-muted-foreground">
-                  {value}
-                </p>
+                <p className={`text-xs font-semibold uppercase tracking-wide ${color}`}>{label}</p>
+                <p className="mt-0.5 text-sm leading-relaxed text-muted-foreground">{value}</p>
               </div>
             ))}
           </div>
@@ -996,19 +986,14 @@ function BuildPathTab() {
         <div className="shrink-0 text-right">
           <p className="text-3xl font-bold tabular-nums text-gain">
             {done}
-            <span className="text-base font-normal text-muted-foreground">
-              /{PHASES.length}
-            </span>
+            <span className="text-base font-normal text-muted-foreground">/{PHASES.length}</span>
           </p>
           <p className="text-xs text-muted-foreground">phases complete</p>
         </div>
       </div>
 
       <div className="relative">
-        <div
-          className="absolute bottom-4 left-5 top-4 w-px bg-border"
-          aria-hidden
-        />
+        <div className="absolute bottom-4 left-5 top-4 w-px bg-border" aria-hidden />
         <div className="space-y-2">
           {PHASES.map((phase) => (
             <div key={phase.n} className="relative flex gap-4">
@@ -1021,11 +1006,7 @@ function BuildPathTab() {
                       : "border-border bg-background text-muted-foreground"
                 }`}
               >
-                {phase.done ? (
-                  <CheckCircle2 aria-hidden className="size-5" />
-                ) : (
-                  phase.n
-                )}
+                {phase.done ? <CheckCircle2 aria-hidden className="size-5" /> : phase.n}
               </div>
 
               <div
@@ -1055,9 +1036,7 @@ function BuildPathTab() {
                         <Lock aria-hidden className="size-3 text-muted-foreground" />
                       )}
                     </div>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      {phase.desc}
-                    </p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{phase.desc}</p>
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-1.5 border-t px-3 py-2">
@@ -1091,8 +1070,8 @@ function BuildPathTab() {
       <div className="rounded-xl border border-warn/20 bg-warn/5 p-4">
         <p className="font-semibold text-warn">Phase 10 is the live-trading gate</p>
         <p className="mt-1 text-sm text-muted-foreground">
-          9 criteria must all pass: ≥100 paper trades, expectancy ≥ +0.25R, max drawdown ≤ 12%,
-          win rate within ±10pp of backtest, and more. No shortcuts.
+          9 criteria must all pass: ≥100 paper trades, expectancy ≥ +0.25R, max drawdown ≤ 12%, win
+          rate within ±10pp of backtest, and more. No shortcuts.
         </p>
       </div>
     </div>

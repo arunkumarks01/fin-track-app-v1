@@ -5,7 +5,7 @@ from __future__ import annotations
 from asyncio import to_thread
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from itertools import groupby, pairwise
 from typing import Any
 
@@ -13,11 +13,28 @@ from app.analytics.indicators import Bar, calculate
 from app.core.config import Settings
 from app.core.tradingdate import MARKET_TZ, canonical_daily_ts
 from app.data.candles import INTERVALS, CandleRequestError, UnknownSymbol, candles
+from app.data.extract_daily import last_completed_session, last_final_daily_session
 from app.data.intraday import DERIVED_MINUTES
 
 
 def _date(ts: int) -> date:
     return datetime.fromtimestamp(ts, MARKET_TZ).date()
+
+
+def _live_candle_stale(
+    latest_ts: int | None, before: datetime, minutes: int, settings: Settings
+) -> tuple[bool, int | None, int]:
+    """A same-day candle can still be too old for a live assessment."""
+    age = max(0, int(before.timestamp() - latest_ts)) if latest_ts is not None else None
+    max_age = max(settings.intraday_live_max_age_seconds, minutes * 60 + 420)
+    return (
+        latest_ts is None
+        or age is None
+        or _date(latest_ts) < before.astimezone(MARKET_TZ).date()
+        or age > max_age,
+        age,
+        max_age,
+    )
 
 
 def _bars(page: dict[str, Any]) -> list[Bar]:
@@ -306,17 +323,13 @@ async def _calendar(
 
 
 def _last_closed_bar_boundary(before: datetime, minutes: int) -> datetime:
-    """The newest instant at which only fully-elapsed `minutes` bars exist.
+    """Exclusive bound admitting only bars whose full width has elapsed.
 
-    A bar stamped T covers [T, T+minutes); it is complete only once T+minutes has passed.
-    Flooring `before` to the bar grid gives the start of the bar now forming, which is
-    exactly the exclusive upper bound on completed bars — so the forming bar is never read.
+    Derived bars are anchored to the session open, which need not fall on a clock-hour
+    grid (and may differ on special sessions). The candle service filters timestamps
+    strictly below this bound, so the microsecond includes a bar ending exactly now.
     """
-    local = before.astimezone(MARKET_TZ)
-    floored = local.replace(second=0, microsecond=0) - timedelta(
-        minutes=local.minute % minutes if minutes > 1 else 0
-    )
-    return floored
+    return before.astimezone(MARKET_TZ) - timedelta(minutes=minutes) + timedelta(microseconds=1)
 
 
 async def indicator_report(
@@ -351,11 +364,8 @@ async def indicator_report(
     lag = (not minutes) + (local.time() < cutoff)
     final_day = local.date() - timedelta(days=lag)
     close_boundary = canonical_daily_ts(final_day + timedelta(days=1), MARKET_TZ)
-    # Provisional applies to intraday intervals only, and only to the tracked watchlist:
-    # those are the symbols the catch-up job keeps current for today.
-    use_provisional = (
-        provisional and minutes is not None and symbol in settings.intraday_catchup_symbols
-    )
+    # Only callers explicitly opting in can read today's completed intraday bars.
+    use_provisional = provisional and minutes is not None
     anchor = (
         _last_closed_bar_boundary(before, minutes)
         if use_provisional and minutes is not None
@@ -416,6 +426,29 @@ async def indicator_report(
             include_scoring_inputs,
         )
         rows = series[-count:]
+    latest_candle_ts = bars[-1].t if bars else None
+    latest_candle_date = _date(latest_candle_ts) if latest_candle_ts is not None else None
+    expected_session = (
+        last_completed_session(before, settings.intraday_final_after_ist)
+        if minutes
+        else last_final_daily_session(before, settings.daily_bar_final_next_day_ist)
+    )
+    live_session = (
+        use_provisional and local.weekday() < 5 and time(9, 15) <= local.time() < time(15, 30)
+    )
+    if live_session:
+        expected_session = local.date()
+    stale_source = latest_candle_date is None or latest_candle_date < expected_session
+    candle_age = (
+        max(0, int(before.timestamp() - latest_candle_ts)) if latest_candle_ts is not None else None
+    )
+    max_age = max(settings.intraday_live_max_age_seconds, (minutes or 0) * 60 + 420)
+    if live_session and minutes is not None:
+        live_stale, candle_age, max_age = _live_candle_stale(
+            latest_candle_ts, before, minutes, settings
+        )
+        stale_source = stale_source or live_stale
+    status = "stale_source" if stale_source else rows[-1]["status"] if rows else "no_usable_bars"
     return {
         "symbol": symbol,
         "interval": interval,
@@ -425,7 +458,14 @@ async def indicator_report(
         "benchmark": benchmark,
         "latest_benchmark_session": latest_session.isoformat() if latest_session else None,
         "behind_benchmark": _date(bars[-1].t) < latest_session if bars and latest_session else None,
-        "status": rows[-1]["status"] if rows else "no_usable_bars",
+        "status": status,
+        "freshness": {
+            "stale": stale_source,
+            "expected_session": expected_session.isoformat(),
+            "latest_candle_session": latest_candle_date.isoformat() if latest_candle_date else None,
+            "candle_age_seconds": candle_age,
+            "max_age_seconds": max_age if live_session else None,
+        },
         "lookback_bars": len(bars),
         "requested_warmup_bars": warmup,
         "minimum_suite_bars": settings.analytics_periods.minimum_history(),
@@ -438,7 +478,7 @@ async def indicator_report(
         # time as the age of the indicators.
         "provisional": use_provisional,
         "basis": "running_session_completed_bars" if use_provisional else "finalized_sessions",
-        "latest_candle_ts": bars[-1].t if bars else None,
+        "latest_candle_ts": latest_candle_ts,
         "completed_bars_through": anchor.astimezone(UTC).isoformat(),
         "rows": rows,
     }

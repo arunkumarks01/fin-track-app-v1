@@ -27,16 +27,19 @@ from app.api.data import router as data_router
 from app.api.health import router as health_router
 from app.api.kite import router as kite_router
 from app.api.market_analysis import router as market_analysis_router
+from app.api.notifications import router as notifications_router
 from app.api.options_payoff import router as options_payoff_router
 from app.api.paper import router as paper_router
 from app.api.portfolio import router as portfolio_router
 from app.api.scoring import router as scoring_router
 from app.broker.kite.client import KiteClient
 from app.broker.kite.session import SessionStore
+from app.broker.telegram_delivery import send_notification
 from app.core.auth import BearerAuthMiddleware
 from app.core.cache import MemoryCache
 from app.core.clock import Clock, SystemClock
 from app.core.config import Settings, get_settings
+from app.core.kite_credentials import load as load_kite_credentials
 from app.core.logging import setup_logging
 from app.core.scheduler import build_scheduler, register_job
 from app.core.tradingdate import MARKET_TZ
@@ -49,6 +52,7 @@ from app.db.pool import create_pool
 from app.db.retention import CLEANUP_JOB_ID, ticks_cleanup_job
 from app.sandbox import forward as forward_scan
 from app.sandbox import intraday_monitor
+from app.scoring import btst
 from app.scoring.explainer import Explainer
 from app.scoring.news_research import NewsResearch, make_complete, make_text_complete
 from app.scoring.scans import scan_universe
@@ -87,6 +91,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        nonlocal cfg
         setup_logging(cfg.log_level, cfg.secret_values())
         pool = await create_pool(cfg)
         http = httpx.AsyncClient(transport=http_transport, timeout=cfg.kite_timeout_seconds)
@@ -95,6 +100,8 @@ def create_app(
         try:
             async with pool.acquire() as conn:
                 await migrate(conn)
+                cfg = await load_kite_credentials(cfg, conn)
+                setup_logging(cfg.log_level, cfg.secret_values())
                 await apply_storage_policies(conn, cfg)
                 await conn.execute(
                     """UPDATE app.backtest_runs SET status='failed',
@@ -121,17 +128,69 @@ def create_app(
                 result = await chain.snapshot()
                 return {**result.totals(), "stopped_reason": result.stopped_reason}
 
+            async def _notify_scan_signals(mode: str, scan_at: Any) -> None:
+                async with pool.acquire() as conn:
+                    rows = await conn.fetch(
+                        """SELECT DISTINCT symbol, lifecycle_state FROM app.scanner_observations
+                           WHERE mode=$1 AND scan_at=$2
+                             AND lifecycle_state IN ('confirmed','developing')
+                           ORDER BY lifecycle_state, symbol""",
+                        mode,
+                        scan_at,
+                    )
+                confirmed = [r["symbol"] for r in rows if r["lifecycle_state"] == "confirmed"]
+                developing = [r["symbol"] for r in rows if r["lifecycle_state"] == "developing"]
+                if confirmed:
+                    await send_notification(
+                        pool,
+                        http,
+                        cfg,
+                        clk.now(),
+                        category="confirmed_signal",
+                        text=f"Confirmed {mode} signal(s): " + ", ".join(confirmed),
+                        dedupe_key=f"confirmed_signal:{mode}:{scan_at.isoformat()}",
+                    )
+                if developing:
+                    await send_notification(
+                        pool,
+                        http,
+                        cfg,
+                        clk.now(),
+                        category="developing_signal",
+                        text=f"Developing {mode} signal(s): " + ", ".join(developing),
+                        dedupe_key=f"developing_signal:{mode}:{scan_at.isoformat()}",
+                    )
+
             async def scan_swing() -> dict[str, Any]:
-                return await scan_universe(pool, cfg, clk.now(), "swing")
+                now = clk.now()
+                result = await scan_universe(pool, cfg, now, "swing")
+                if cfg.scoring_notify_enabled and result.get("inserted"):
+                    await _notify_scan_signals("swing", now.replace(second=0, microsecond=0))
+                return result
 
             async def scan_intraday() -> dict[str, Any]:
-                return await scan_universe(pool, cfg, clk.now(), "intraday")
+                now = clk.now()
+                result = await scan_universe(pool, cfg, now, "intraday")
+                if cfg.scoring_notify_enabled and result.get("inserted"):
+                    await _notify_scan_signals("intraday", now.replace(second=0, microsecond=0))
+                return result
+
+            async def scan_live_intraday() -> dict[str, Any]:
+                from datetime import time
+
+                local = clk.now().astimezone(MARKET_TZ)
+                if local.weekday() >= 5 or not time(9, 20) <= local.time() < time(15, 30):
+                    return {"skipped": "Outside live trading hours"}
+                return await scan_intraday()
 
             services = {
                 "ticks_capture": ingest.service("ticks_capture", capture_ticks),
                 "option_chain": ingest.service("option_chain", snapshot_chain),
                 "scoring_swing": ingest.service("scoring_swing", scan_swing),
                 "scoring_intraday": ingest.service("scoring_intraday", scan_intraday),
+                "scoring_intraday_live": ingest.service(
+                    "scoring_intraday_live", scan_live_intraday
+                ),
             }
             if kite is not None:
                 for name, cron in (
@@ -156,6 +215,104 @@ def create_app(
                         CronTrigger.from_crontab(cron, timezone=MARKET_TZ),
                         job_id=job_id,
                     )
+                if cfg.scoring_live_intraday_enabled:
+                    register_job(
+                        scheduler,
+                        services["scoring_intraday_live"],
+                        CronTrigger.from_crontab(
+                            cfg.scoring_live_intraday_cron, timezone=MARKET_TZ
+                        ),
+                        job_id="scoring_intraday_live",
+                    )
+            if cfg.btst_scan_enabled:
+
+                async def _btst_scan_job() -> dict[str, Any]:
+                    result = await btst.scan(pool, cfg, clk.now())
+                    candidates = result.get("candidates") or []
+                    changed = bool(result.get("changed_since_last_scan"))
+                    if candidates and changed:
+                        lines = [
+                            f"BTST: {len(candidates)} candidate(s), ranked by confirmation strength"
+                        ]
+                        for c in candidates:
+                            line = f"  #{c['rank']} {c['symbol']} — {c['direction']}"
+                            change = c.get("rank_change") or {}
+                            if change.get("status") == "moved":
+                                line += f" ({change['note']})"
+                            lines.append(line)
+                        invalidated = result.get("invalidated") or []
+                        if invalidated:
+                            dropped = ", ".join(i["symbol"] for i in invalidated)
+                            lines.append(f"  No longer matching: {dropped}")
+                        await send_notification(
+                            pool,
+                            http,
+                            cfg,
+                            clk.now(),
+                            category="btst",
+                            text="\n".join(lines),
+                            dedupe_key=f"btst_scan:{result.get('trade_day')}",
+                        )
+                    elif (
+                        not candidates
+                        and result.get("is_first_scan_today")
+                        and cfg.btst_notify_no_trade
+                    ):
+                        await send_notification(
+                            pool,
+                            http,
+                            cfg,
+                            clk.now(),
+                            category="btst",
+                            text="BTST: no symbol met the criteria this session (no-trade day).",
+                            dedupe_key=f"btst_no_trade:{result.get('trade_day')}",
+                        )
+                    return result
+
+                register_job(
+                    scheduler,
+                    ingest.service("btst_scan", _btst_scan_job),
+                    CronTrigger.from_crontab(cfg.btst_scan_cron, timezone=MARKET_TZ),
+                    job_id="btst_scan",
+                )
+
+                async def _btst_reassess_job() -> dict[str, Any]:
+                    result = await btst.reassess(pool, cfg, clk.now())
+                    outcomes = result.get("outcomes") or []
+                    if outcomes:
+                        lines = ["BTST: next-session outcomes"]
+                        for o in outcomes:
+                            gap = f"{o['gap_pct']:+.2f}%"
+                            lines.append(
+                                f"  {o['symbol']} ({o['direction']}): {o['outcome']} ({gap})"
+                            )
+                        await send_notification(
+                            pool,
+                            http,
+                            cfg,
+                            clk.now(),
+                            category="btst",
+                            text="\n".join(lines),
+                            dedupe_key=f"btst_reassess:{clk.now().date().isoformat()}",
+                        )
+                    return result
+
+                register_job(
+                    scheduler,
+                    ingest.service("btst_reassess", _btst_reassess_job),
+                    CronTrigger.from_crontab(cfg.btst_reassess_cron, timezone=MARKET_TZ),
+                    job_id="btst_reassess",
+                )
+
+                async def _btst_premarket_job() -> dict[str, Any]:
+                    return await btst.premarket_check(pool, cfg, clk.now(), kite)
+
+                register_job(
+                    scheduler,
+                    ingest.service("btst_premarket", _btst_premarket_job),
+                    CronTrigger.from_crontab(cfg.btst_premarket_cron, timezone=MARKET_TZ),
+                    job_id="btst_premarket",
+                )
             register_job(
                 scheduler,
                 ticks_cleanup_job(pool, clk, cfg),
@@ -167,6 +324,18 @@ def create_app(
                 ingest.daily_ingest,
                 CronTrigger.from_crontab(cfg.daily_ingest_cron, timezone=MARKET_TZ),
                 job_id=DAILY_INGEST_JOB_ID,
+            )
+            register_job(
+                scheduler,
+                ingest.reference_ingest,
+                CronTrigger.from_crontab(cfg.reference_ingest_cron, timezone=MARKET_TZ),
+                job_id="reference_ingest",
+            )
+            register_job(
+                scheduler,
+                ingest.fo_history_ingest,
+                CronTrigger.from_crontab(cfg.fo_history_ingest_cron, timezone=MARKET_TZ),
+                job_id="fo_history_ingest",
             )
             register_job(
                 scheduler,
@@ -253,6 +422,7 @@ def create_app(
                 )
             scheduler.start()
             app.state.pool = pool
+            app.state.settings = cfg
             app.state.scheduler = scheduler
             app.state.cache = MemoryCache(clk, cfg.cache_max_entries)
             groq_key = cfg.groq_api_key.get_secret_value() if cfg.groq_api_key else None
@@ -298,6 +468,7 @@ def create_app(
     app.include_router(admin_router)
     app.include_router(analytics_router)
     app.include_router(market_analysis_router)
+    app.include_router(notifications_router)
     app.include_router(scoring_router)
     app.include_router(paper_router)
     app.include_router(options_payoff_router)

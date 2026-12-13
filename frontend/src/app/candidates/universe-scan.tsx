@@ -12,6 +12,7 @@ type ScanMatch = {
   strategies: string[];
   score: number | null;
   kind: "equity" | "index";
+  developing: boolean;
 };
 
 function ScorePill({ score }: { score: number }) {
@@ -45,7 +46,11 @@ type SavedScan = {
   regime: ScanRegime | null;
 };
 
-function parseHistory(value: unknown): SavedScan[] {
+function parseHistory(value: unknown): {
+  reports: SavedScan[];
+  latestCurrent: boolean;
+  expectedSession: string | null;
+} {
   if (
     !value ||
     typeof value !== "object" ||
@@ -54,7 +59,7 @@ function parseHistory(value: unknown): SavedScan[] {
   ) {
     throw new Error("The backend does not yet support saved scan history.");
   }
-  return value.history.map((item: unknown) => {
+  const reports = value.history.map((item: unknown) => {
     if (!item || typeof item !== "object") throw new Error("Invalid scan report.");
     const report = item as Record<string, unknown>;
     if (
@@ -92,7 +97,16 @@ function parseHistory(value: unknown): SavedScan[] {
         "kind" in match && (match.kind === "equity" || match.kind === "index")
           ? match.kind
           : "equity";
-      return { symbol: match.symbol, strategies, score, kind: kind as "equity" | "index" };
+      const developing = match.evaluations.every(
+        (entry: { status?: string }) => entry.status === "developing",
+      );
+      return {
+        symbol: match.symbol,
+        strategies,
+        score,
+        developing,
+        kind: kind as "equity" | "index",
+      };
     });
     const rawRegime =
       "regime" in report && report.regime && typeof report.regime === "object"
@@ -114,6 +128,14 @@ function parseHistory(value: unknown): SavedScan[] {
       regime,
     };
   });
+  return {
+    reports,
+    latestCurrent: "latest_current" in value && value.latest_current === true,
+    expectedSession:
+      "expected_source_session" in value && typeof value.expected_source_session === "string"
+        ? value.expected_source_session
+        : null,
+  };
 }
 
 function ticker(symbol: string) {
@@ -140,8 +162,21 @@ export function UniverseScan({
     },
     refetchInterval: 60_000,
   });
+  const signals = useQuery({
+    queryKey: ["scoring-signals", mode, selectedSymbol],
+    queryFn: async (): Promise<
+      Array<{ scan_at: string; strategy_id: string; lifecycle_state: string }>
+    > => {
+      const query = new URLSearchParams({ mode, symbol: selectedSymbol, limit: "20" });
+      const response = await fetch(`/api/scoring/signals?${query}`, { cache: "no-store" });
+      if (!response.ok) throw new Error("Signal history unavailable.");
+      const data = await response.json();
+      return data.observations;
+    },
+    refetchInterval: 60_000,
+  });
 
-  const reports = history.data ?? [];
+  const reports = history.data?.reports ?? [];
   const report = reports[scanIndex] ?? reports[0];
   const count = report?.matches.length ?? 0;
   const scanLabel = report
@@ -190,6 +225,28 @@ export function UniverseScan({
             ))}
           </select>
         </div>
+      )}
+
+      {scanIndex === 0 && reports.length > 0 && !history.data?.latestCurrent && (
+        <p className="border-b px-3 py-2 text-xs text-warn">
+          Saved scan is not confirmed current for {history.data?.expectedSession ?? "this session"}.
+          Review the candle date before using a signal.
+        </p>
+      )}
+      {signals.data && signals.data.length > 0 && (
+        <details className="border-b px-3 py-2 text-xs">
+          <summary className="cursor-pointer font-medium">
+            Recent signal history · {ticker(selectedSymbol)}
+          </summary>
+          <ul className="mt-2 space-y-1 text-muted-foreground">
+            {signals.data.slice(0, 10).map((row, i) => (
+              <li key={`${row.scan_at}-${row.strategy_id}-${i}`}>
+                {formatIstDateTime(row.scan_at)} · {row.strategy_id.replaceAll("_", " ")} ·{" "}
+                {row.lifecycle_state.replaceAll("_", " ")}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
 
       {/* Loading / error */}
@@ -278,6 +335,9 @@ export function UniverseScan({
                         </span>
                       )}
                       <span className="line-clamp-1 text-xs text-muted-foreground">
+                        {match.developing && (
+                          <span className="font-semibold text-warn">Developing · </span>
+                        )}
                         {match.strategies.join(" · ")}
                       </span>
                     </button>

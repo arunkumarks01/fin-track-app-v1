@@ -334,5 +334,19 @@ export const fetchKiteStatus = async (f: typeof fetch = fetch) =>
   parseKiteStatus(await getJson("/api/kite/status", f));
 export const fetchLoginUrl = async (f: typeof fetch = fetch) =>
   parseLoginUrl(await getJson("/api/kite/login-url", f));
+export async function saveKiteCredentials(apiKey: string, apiSecret: string, token: string) {
+  const res = await fetch("/api/kite/credentials", {
+    method: "POST",
+    cache: "no-store",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ api_key: apiKey, api_secret: apiSecret }),
+  });
+  if (!res.ok) {
+    const body: unknown = await res.json().catch(() => null);
+    const detail = isRecord(body) && typeof body.detail === "string" ? body.detail : null;
+    if (res.status === 401) throw new Error("Admin token rejected.");
+    throw new Error(detail ?? `Couldn't save Kite credentials (HTTP ${res.status}).`);
+  }
+}
 export const fetchIntradayCoverage = async (f: typeof fetch = fetch) =>
   parseIntradayCoverage(await getJson("/api/data/coverage/intraday", f));

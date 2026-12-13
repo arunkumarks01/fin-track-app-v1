@@ -33,7 +33,9 @@ const contract = {
   ask_paisa: 57,
   oi: 180,
   volume: 42,
+  liquidity: { spread_bps: 178.6, oi: 180, volume: 42, assessment: "thin" },
   oi_change: -6,
+  intraday_oi_change: null,
   oi_premium_pattern: "premium_up_oi_down",
   iv_pct: 19.7,
   unavailable_reason: null,
@@ -66,6 +68,8 @@ const optionReport = {
   near_future_paisa: null,
   near_future_expiry: null,
   oi_comparison_snapshot_at: null,
+  intraday_oi_comparison_snapshot_at: null,
+  intraday_oi_comparison_stale: null,
   rate_bps: 625,
   dividend_bps: 0,
   iv_rank: {
@@ -109,6 +113,28 @@ describe("indicator reports", () => {
       { signal, cache: "no-store" },
     );
   });
+
+  it("requests completed running-session bars and exposes their freshness", async () => {
+    const signal = new AbortController().signal;
+    const fetcher = fakeFetch({
+      ...indicatorReport,
+      interval: "5m",
+      provisional: true,
+      freshness: {
+        stale: true,
+        expected_session: "2026-11-20",
+        latest_candle_session: "2026-11-20",
+        candle_age_seconds: 900,
+      },
+    });
+    const report = await fetchIndicators("NSE:RELIANCE", "5m", signal, fetcher);
+    expect(fetcher).toHaveBeenCalledWith(
+      "/api/analytics/indicators?symbol=NSE%3ARELIANCE&interval=5m&count=90&provisional=true",
+      { signal, cache: "no-store" },
+    );
+    expect(report.provisional).toBe(true);
+    expect(report.freshness).toMatchObject({ stale: true, ageSeconds: 900 });
+  });
 });
 
 describe("option reports", () => {
@@ -120,12 +146,25 @@ describe("option reports", () => {
     expect(row.rank.pct).toBeNull();
     expect(row.expiries[0]?.maxPain).toEqual([2500000, 2510000]);
     expect(row.expiries[0]?.contracts[0]?.greeks?.theta).toBe(-5.25);
+    expect(row.expiries[0]?.contracts[0]?.liquidity).toEqual({
+      spreadBps: 178.6,
+      oi: 180,
+      volume: 42,
+      assessment: "thin",
+    });
     expect(() =>
       parseOptionReport({
         ...optionReport,
         expiries: [{ ...expiry, contracts: [contract, contract] }],
       }),
     ).toThrow(/duplicate/);
+  });
+
+  it("rejects a contract with an unrecognised liquidity assessment", () => {
+    const badContract = { ...contract, liquidity: { ...contract.liquidity, assessment: "ok" } };
+    expect(() =>
+      parseOptionReport({ ...optionReport, expiries: [{ ...expiry, contracts: [badContract] }] }),
+    ).toThrow(/liquidity/);
   });
 
   it("sends explicit zero and preserves an empty chain", async () => {

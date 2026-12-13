@@ -10,9 +10,40 @@ The plan lives in `docs/` and is **authoritative**: `ARCHITECTURE.md` (laws + de
 `BUILD_PLAN.md` (phases + exit gates), `TEST_PLAN.md`, `UX_DESIGN.md`, `TOOLING.md`.
 Record every change in `docs/CHANGELOG.md`.
 
-**Current phase: 1 (data foundation) closing, 5 (paper sandbox integration) starting 2026-11-22.**
-Phase 1 slices 1a–1c built + 1d/1e/1f mostly built (pending Monday 2026-11-23 Kite verification).
-**Phase 5 task sequence** (see `docs/PHASE_5_PLAN.md`): auto exits (1.1 built, tests ✅), then trailing stops, live marks, derivatives, Telegram approval. NSE CSV extraction on VPS is complete (27 participant file errors flagged for resolution 2026-11-22). Monday login required for tick verification + paper trading finish.
+**Current phase (2026-12-12): executing the accelerated upgrade in `docs/UPGRADE_PLAN.md` /
+`docs/UPGRADE_ACCEPTANCE.md`, which now govern delivery order over the original `BUILD_PLAN.md`
+phase numbering below.** Phase 5's sandbox work (see `docs/PHASE_5_PLAN.md`, corrected
+2026-12-11) is further along than its own doc claims: auto exits, trailing stops and
+derivatives margin checks are built **and wired** into `app/sandbox/store.py`; live marks are
+computed inline there rather than through a separate module. Telegram approval gating a paper
+order's execution is **out of scope** — `UPGRADE_PLAN.md` makes Telegram notification-only.
+Live market data, intraday indicators, the Market Command Centre (sector breadth, GIFT
+Nifty/India VIX global context, recent announcements, measured universe coverage — all on the
+Dashboard) and the scanner lifecycle (developing/confirmed signals, `app.scanner_observations`,
+now correctly surfaced on the single-symbol research page too) are substantially built. Real
+Kite broker position/holdings monitoring (read-only, `/api/kite/positions`,
+`/api/kite/holdings`) was added 2026-12-11; 2026-12-12 added thesis/stop/target plans against a
+real position (`app.kite_position_plans`), per-position risk state and scenarios, a
+portfolio-level risk summary (`app/risk/live.py`), and best-effort BTST/scanner signal matching
+(`app/broker/kite/position_monitor.py`). The dedicated BTST workflow (`app/scoring/btst.py`,
+`/api/scoring/btst`, MCP `get_btst_candidates`, migration `0035_btst.sql`) was added 2026-12-11.
+Telegram alert management — per-category preferences, quiet hours, a critical-category
+override that can never be suppressed, dedup/cooldown and a durable delivery ledger
+(`app/broker/telegram_delivery.py`, migration `0036_telegram_delivery.sql`) — was added
+2026-12-12 and is wired into BTST and newly confirmed/developing scanner signals; event routing
+for risk-alert breaches and end-of-day review summaries is **not yet wired**, a known remaining
+gap. Statistical studies grew from one (overnight gap) to six, all catalog-driven
+(`app/backtest/event_study.py`, `GET /api/backtest/event-studies`), and the paper journal
+gained timestamped evidence, decision quality and missed-opportunity tracking
+(migration `0038_journal.sql`). UI pass 2026-12-12 consolidated the page set for findability:
+`/backtest` + its report, `/positions` + `/paper` + `/portfolios`, and `/stocks` + the former
+`/market-analysis` (now the Dashboard's Market Command panel vs. a Technical report tab on
+`/stocks`, sharing the same top-bar symbol search instead of its own decoupled instrument
+field), are each now one tabbed page; the Dashboard itself split into Market Command Center /
+Day Brief tabs and dropped its System/Data-foundation sections (now Settings-only); Admin was
+renamed to **Settings** (tabbed: Overview/Notifications/Data pipeline/Adjustments/Backtest
+runner); the sidebar is grouped (Markets/Opportunities/Trading/Research/Settings) instead of
+one flat list. Monday login still required for live tick/market-hours verification.
 
 ## Non-negotiable laws (ARCHITECTURE §2)
 
@@ -191,8 +222,10 @@ archive rules as 1c/1e plus a size stop (`FO_DB_BUDGET_GB`). A thin contract's c
 
 **Stock page (DEC-STOCKPAGE)** — `app/data/stock.py`, `/api/data/stock`, frontend `/stocks`: read-only, one stock's
 names, share-series actions vs Kite's measured prices, data health — reusing the gate's own queries so no number differs
-from Admin. Corporate actions count only share series EQ/BE/BZ (bonds/preference shares share the symbol). Pages are
-full width.
+from Settings. Corporate actions count only share series EQ/BE/BZ (bonds/preference shares share the symbol). Pages are
+full width. `/stocks` also hosts a Technical report tab (2026-12-12, merged from the former `/market-analysis`:
+timeframe agreement, structure/volume, daily strategy signals, saved analyses) sharing the same top-bar symbol search;
+unlike the reference tab it also covers indices, which degrade gracefully (no corporate actions/name changes).
 
 **Charts (DEC-CHART)** — `app/data/candles.py`, `/api/data/candles`, frontend `/charts`: openalgo-charts over
 FinTrack's own candles. The backend serves every interval (never re-bucket in the browser); Raw = as traded, for 1m/D/W

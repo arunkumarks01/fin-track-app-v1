@@ -7,6 +7,7 @@
  */
 import type {
   Bar,
+  BarSubscriptionOptions,
   BarsPage,
   BarsPageRequest,
   BarsRequest,
@@ -175,6 +176,44 @@ export class FinTrackFeed implements DataFeed {
       bars: page.bars,
       hasMore: page.hasMore,
       ...(page.nextBefore !== null ? { nextBefore: page.nextBefore } : {}),
+    };
+  }
+
+  /** Poll the stored feed; this is not a tick stream and may lag the provider. */
+  subscribeBars(req: BarsRequest, onBar: (bar: Bar) => void, opts?: BarSubscriptionOptions) {
+    let stopped = false;
+    let lastTime = opts?.seedFrom?.time ?? 0;
+    let failed = false;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const page = await this.page({ ...req, countBack: 100, signal: controller.signal });
+        if (stopped) return;
+        if (failed && opts?.onResync) {
+          failed = false;
+          opts.onResync();
+        } else {
+          failed = false;
+          if (!lastTime) lastTime = page.bars.at(-1)?.time ?? 0;
+          for (const bar of page.bars) {
+            if (bar.time >= lastTime) {
+              onBar(bar);
+              lastTime = bar.time;
+            }
+          }
+        }
+      } catch {
+        if (!stopped) failed = true;
+      } finally {
+        if (!stopped) timer = setTimeout(poll, 30_000);
+      }
+    };
+    void poll();
+    return () => {
+      stopped = true;
+      controller.abort();
+      if (timer) clearTimeout(timer);
     };
   }
 

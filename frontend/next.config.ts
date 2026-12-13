@@ -20,6 +20,17 @@ const nextConfig = (phase: string): NextConfig => ({
       { source: "/api/:path*", destination: `${backendUrl}/api/:path*` },
     ];
   },
+  // Pages consolidated into tabbed hubs — keep old links/bookmarks working.
+  async redirects() {
+    return [
+      { source: "/admin", destination: "/settings", permanent: false },
+      { source: "/paper", destination: "/positions?tab=paper", permanent: false },
+      { source: "/portfolios", destination: "/positions?tab=portfolio", permanent: false },
+      { source: "/backtest/report", destination: "/backtest?tab=report", permanent: false },
+      { source: "/participant-review", destination: "/settings?tab=pipeline", permanent: false },
+      { source: "/market-analysis", destination: "/stocks?tab=technical", permanent: false },
+    ];
+  },
 });
 
 export default nextConfig;

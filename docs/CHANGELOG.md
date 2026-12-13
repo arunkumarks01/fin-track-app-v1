@@ -1,5 +1,293 @@
 # Changelog
 
+## [Unreleased] — Release-readiness audit, 23-issue baseline verification, UI polish pass
+
+A final independent release-readiness audit against `docs/UPGRADE_PLAN.md`/
+`docs/UPGRADE_ACCEPTANCE.md`: 12 parallel audit forks (7 covering the eleven acceptance
+requirements plus migrations/security/scheduler/MCP cross-cutting checks, 5 verifying the
+user-supplied "23 reported issues" baseline, FT-01 through FT-23) against actual current code
+and, where exercisable, the live local backend connected to the real production database — not
+against self-reported documentation. Full result and per-issue table:
+`docs/RELEASE_READINESS_2026-12-12.md`, `docs/UPGRADE_ACCEPTANCE.md`. Four real defects found
+and fixed; everything else in the 23-issue baseline was already resolved, partially resolved
+with the gap explicitly documented, or blocked on an external data source that doesn't exist.
+Not deployed; deployment requires separate explicit approval per standing instruction.
+
+- **FT-21 fix — option-chain snapshot staleness**: `app/analytics/chain.py`'s staleness check
+  was a flat wall-clock age with no calendar/market-hours awareness, so a correct last-session
+  snapshot (e.g. Friday's close) could be falsely flagged stale purely because the market is
+  now closed over a weekend/holiday. Added a calendar-aware `_snapshot_stale()` that only
+  applies the age threshold within the expected session, and treats a snapshot from the last
+  completed session as current once the market has closed — 5 new unit tests
+  (`tests/unit/test_chain_snapshot_staleness.py`); corrected one pre-existing DB test
+  (`test_phase2_api.py`) that asserted the old, incorrect behavior.
+- **Navigation regression fix**: `/backtest/report` → `/backtest` always redirected to the
+  Studies tab, hiding the Report tab from old bookmarks. Fixed via `?tab=report` plus
+  `initialTab` deep-link support on `BacktestTabs`/`BacktestPage`; also gave the Backtest page
+  the `<h1>` title every other consolidated hub already had.
+- **N+1 query fix**: `position_monitor.py`'s per-position instrument lookup batched via
+  `unnest`, matching the pattern already used next to it for plan lookups.
+- **Coverage-gap visibility fix**: the Dashboard's Market Command panel fetched but never
+  rendered `missing_symbols`/`by_status` from `GET /api/data/coverage` — now shown via a
+  status-breakdown line and a collapsible missing-symbols list.
+- **10-item UI improvement pass** (requested alongside the audit, UI/UX only): workflow
+  deep-links from BTST/Options/Positions to Paper trading and the journal; Settings' 8 "Data
+  pipeline" panels converted to collapsible `<details>`; Dashboard and Technical-report density
+  (loading skeletons, collapsed secondary sections); a shared `FreshnessChip` component; a
+  mobile/responsive fix to `app-header.tsx`'s search/badge overflow on narrow viewports. Full
+  list and rationale in `docs/RELEASE_READINESS_2026-12-12.md`.
+- Full regression after all of the above: backend unit 2182/2182, backend DB suite effectively
+  235 tests across a full run (150 clean, truncated by an SSH-tunnel drop) plus a targeted
+  re-run of the affected files (85/85 clean after the FT-21 test fix) — zero unresolved
+  failures; MCP 23/23; frontend lint/typecheck/format/vitest (166/166)/build all clean.
+
+## [Unreleased] — Market Command Centre, position risk, Telegram delivery, statistics, UI consolidation
+
+Six workflows built in parallel (independent file ownership, integrated and reconciled
+afterward), then two real bugs found and fixed during full DB-backed verification, then a UI
+consolidation pass. All changes below are implemented and verified against the real schema via
+the VPS tunnel (full DB-backed suite: 230/230 passing); not deployed; live market-hours
+verification still pending.
+
+- **Market Command Centre / live data**: `app/scoring/market_brief.py` gained `market_brief()`,
+  assembling `sector_breadth()` (NIFTY 50 constituents, last two closes, advancers/decliners/
+  unchanged), `global_context()` (GIFT Nifty + India VIX via the existing `current_quote()`) and
+  `recent_announcements()` (reusing `app.announcements`, the same table BTST uses) —
+  `regime_assessment()` was promoted from a private helper to support it. `app/data/coverage.py`
+  gained `current_universe_coverage()` (measured current-candle coverage via the existing
+  `app.intraday_session_status` classification), wired into `GET /api/data/coverage/intraday`.
+  Both render on the Dashboard's Market Command panel.
+- **Scanner lifecycle**: fixed a real mislabeling bug — the single-symbol research page never
+  read the backend's `scan_status`, so a developing setup showed as "No match" instead of a
+  distinct developing signal. Added a `lifecycle` field (`frontend/src/lib/scoring.ts`,
+  `workspace.tsx`) while keeping raw `status` unchanged for match-gated action panels.
+- **F&O/derivatives**: `app/analytics/options.py` gained `liquidity_assessment(contract)`
+  (qualitative good/adequate/thin/unavailable from two-sided spread + OI, embedded in every
+  `expiry_analytics()` contract row); `options-workspace.tsx` gained a liquidity badge and a
+  live, explicitly-timestamped multi-contract comparison tray feeding the strategy builder.
+- **Position monitoring / portfolio risk**: new `app.kite_position_plans` (migration
+  `0037_kite_position_plans.sql`) records thesis/stop/target against a real Kite position;
+  `app/risk/live.py` computes a per-position `risk_state` (normal/warning/breach), renders
+  Black-Scholes/linear risk scenarios, and a portfolio-level `risk_summary` (concentration,
+  overnight exposure, correlation via the existing `app/risk/correlation.py`, discipline flags —
+  sector concentration explicitly reported as unavailable, never fabricated, since no sector
+  reference data exists); `app/broker/kite/position_monitor.py` does best-effort BTST/scanner
+  signal matching per position. `GET /api/kite/positions` now returns each position enriched
+  plus a top-level `risk_summary`.
+- **Telegram alert management**: new `app/broker/telegram_delivery.py`'s `send_notification()`
+  routes every call through DB-backed per-category preferences
+  (`app/broker/telegram_preferences.py`), a global quiet-hours window, cooldown/dedup and a
+  durable ledger (`app.notification_deliveries`, migration `0036_telegram_delivery.sql`, ten
+  seeded categories: `position_change`, `watchlist_signal`, `confirmed_signal`,
+  `developing_signal`, `btst`, `risk_alert`, `system_alert`, `recovery`, `eod_review`, `test`).
+  `CRITICAL_CATEGORIES` (`risk_alert`/`system_alert`/`recovery`/`test`) is a code-level
+  invariant, never DB-editable, enforcing "never suppress a new or worsening critical
+  condition." `app/main.py`'s three BTST Telegram call sites, and newly confirmed/developing
+  scanner signals (new `scoring_notify_enabled` config flag, off by default), now route through
+  it instead of calling `send_telegram_message` directly (which is unchanged internally and
+  still called by `send_notification`). The existing frontend panel (category subscriptions,
+  quiet hours, delivery history, test send) needed no new building — only relocating (see UI
+  consolidation below).
+- **Statistics / backtesting / journal**: `app/backtest/event_study.py` gained five more event
+  studies (`rsi_extension_study`, `ema_extension_study`, `retest_study`,
+  `closing_momentum_study`, `day_of_week_effect_study`, all on a shared `_forward_return_study`
+  engine and `_distribution` helper) plus a catalog (`GET /api/backtest/event-studies`) and one
+  route per study; the frontend's `EventStudyExplorer` is catalog-driven, so all six studies are
+  selectable/runnable with no further UI changes needed. Journal: migration `0038_journal.sql`
+  added `app.paper_journal.decision_quality`/`decision_quality_note` and an append-only
+  `app.paper_journal_evidence` table, plus `journal_missed_opportunities` (confirmed scanner
+  signals never journalled for an account). Fixed a real pre-existing bug in `journal_upsert`: a
+  single `INSERT ... ON CONFLICT DO UPDATE` with a `coalesce(thesis,'')` placeholder crashed
+  with `CheckViolationError` because Postgres validates CHECK constraints on the proposed row
+  *before* `ON CONFLICT` resolution — fixed via explicit read-then-branch (insert requires a
+  real thesis; update coalesces).
+- **MCP parity**: `get_broker_positions` was a non-passthrough that silently dropped the new
+  `risk_summary` field; fixed. Added six MCP tools with previously zero coverage:
+  `get_event_study_catalog`, `run_event_study`, `get_notification_settings`,
+  `get_notification_history`, `get_trading_journal`, `get_journal_missed_opportunities` (8 new
+  tests, `mcp-server/tests/test_new_mcp_tools.py`).
+- **Two real bugs found during full DB-backed verification, both fixed**:
+  - `app/broker/telegram_delivery.py`'s cooldown/dedup check compared
+    `sent_at > $2 - ($3 || ' minutes')::interval` without an explicit cast; Postgres resolved
+    `$2`'s type from context as `interval` (interval − interval = interval) rather than
+    `timestamptz`, so the final comparison became `timestamptz > interval`, an undefined
+    operator — silently breaking cooldown suppression for every category with
+    `cooldown_minutes > 0`. Fixed with `$2::timestamptz - ($3 * interval '1 minute')` (avoiding
+    the string-concatenation form entirely also sidesteps asyncpg rejecting an int parameter
+    bound against an inferred text type).
+  - `tests/integration/test_notifications_db.py`'s `_app_with_pool()` helper created its own
+    asyncpg pool but never closed it, leaking connections that were garbage-collected at
+    unpredictable later points in the run — pytest's `unraisableexception` hook then attributed
+    the resulting `ResourceWarning`s to whatever test happened to be running at the time,
+    intermittently failing unrelated, correct tests (`test_paper_api.py` included). Fixed by
+    making the helper a proper async context manager that closes the pool in a `finally`.
+- **Cross-fork integration fixes** (coordinator pass after merging six parallel forks that
+  shared one checkout, not isolated worktrees): renumbered a real migration-numbering collision
+  (`0039_kite_position_plans.sql` → `0037_...`, `0041_journal.sql` → `0038_journal.sql`, no code
+  referenced the old numbers); fixed three mypy errors surfaced only after combining all six
+  forks' test fixtures (two stale `type: ignore` comments, one invariant-dict typing issue, one
+  missing `type: ignore[arg-type]` matching existing precedent).
+- **UI consolidation** (navigation/IA pass, no backend logic changes except where noted above):
+  merged `/backtest` + `/backtest/report` into one tabbed page (Studies / Report); merged
+  `/positions` + `/paper` + `/portfolios` into one tabbed `/positions` hub (Live / Paper /
+  Portfolio analysis) — the legacy manually-tracked-holdings "Portfolios" feature is now a tab
+  rather than a separate page, still computing against manually-entered holdings rather than
+  live Kite/paper data (a follow-up, not done this round); renamed Admin to **Settings** and
+  restructured its twelve stacked sections into five tabs (Overview, Notifications, Data
+  pipeline, Adjustments, Backtest runner), folding in the previously-orphaned Participant data
+  review page (only reachable before via a buried link); regrouped the sidebar from one flat
+  13-item list into five labeled sections (Markets, Opportunities, Trading, Research, Settings);
+  renamed the standalone per-symbol "Market analysis" page to "Technical report" to stop it
+  colliding in name with the Dashboard's market-wide Market Command panel. Added `next.config.ts`
+  redirects for every old URL (`/admin`, `/paper`, `/portfolios`, `/backtest/report`,
+  `/participant-review`) so no existing link or bookmark breaks. New shared
+  `components/tab-bar.tsx` extracted from the pre-existing tab pattern in `paper/workspace.tsx`
+  rather than duplicating it three more times. Verified: frontend lint/typecheck/format-check
+  clean, full `npm test` (166 passing), and a clean production `next build` (13 routes, down
+  from 17).
+- Full regression after all of the above: backend `ruff`/`mypy`/unit suite (2182 passing) and
+  DB-backed suite (230/230 passing, ~26 min via the VPS tunnel) both clean; frontend
+  lint/typecheck/format/vitest/build clean; `mcp-server` test suite (23 passing) clean.
+
+## [Unreleased] — BTST ranking/comparison/scenarios/event-risk/premarket, backtest fixes
+
+- Extended BTST to support continuous re-ranking through the eligible window
+  (`BTST_SCAN_CRON` now fires every 15 min 13:00-15:45 IST instead of once) and the
+  remaining UPGRADE_ACCEPTANCE sub-requirements: `app/scoring/btst.py` now ranks matched
+  candidates by the weakest evidence margin (`_conviction_score`, explicitly never a
+  probability) and explains what changed since the immediately preceding scan the same
+  trade day (`_rank_change`: new/reappeared/unchanged/moved, with a margin-widened/narrowed
+  note). A candidate dropped on a rescan is marked `still_active=false`/`invalidated_at`,
+  never deleted; an earlier, superseded same-day scan keeps only a rank snapshot
+  (new `app.btst_rank_history`), while each day's latest scan keeps full detail
+  (`app.btst_candidates`, migration `0035_btst.sql` revised before it reached any shared
+  database: `(trade_day,scanned_at)` keys `app.btst_scans` so a day can be scanned more than
+  once, and `app.btst_candidates` gained `last_seen_at`/`still_active`/`invalidated_at`/
+  `rank`/`rank_score`/`rank_change`/`comparison`/`scenarios`/`event_risk`/`premarket_*`).
+  Added cash-vs-options comparison (`_comparison`: liquidity, IV, time decay from the
+  existing Black-Scholes `Model`/`greeks`, weekend risk) and gap-up/flat/gap-down scenarios
+  (`_gap_scenarios`: projected cash P/L and a re-priced option value at constant IV) reusing
+  the chain/pricing already fetched for the candidate. Added `event_risk` (recent
+  announcements, upcoming board meetings, economic events over the hold) from the existing
+  `app.announcements`/`app.board_meetings`/`app.economic_events` tables — flagged, never
+  filtered. Added `premarket_check()`: a separate, live, provisional check from a single
+  batched Kite quote shortly after the next session opens (`BTST_PREMARKET_CRON`), writing
+  only `premarket_outcome`/`premarket_price_paisa`/`premarket_checked_at` — never the audited
+  `outcome`/`reassessed_at` columns that only `reassess()` (against the verified bhavcopy)
+  writes. Added `BTST_NOTIFY_NO_TRADE` (default on) so the Telegram job can send an explicit
+  no-trade message, not just silence, and the scan/reassess jobs now send a ranked summary
+  with rank-change notes and a next-session outcomes summary respectively. Updated
+  `frontend/src/lib/btst.ts`/`btst.test.ts` and `/btst`'s page to parse and render all of the
+  above (including the two-tier full-detail-vs-rank-snapshot candidate shape), and the MCP
+  `get_btst_candidates` docstring/tests for the richer payload. Evidence: rewrote
+  `tests/integration/test_btst_db.py` for the new schema (10/10 passing against the real
+  schema via the VPS tunnel) and extended `tests/unit/test_btst_rules.py` to 12 tests for the
+  new pure-function helpers; backend lint/format/mypy and frontend lint/typecheck/vitest/
+  `next build` all clean. Not deployed; live verification (a real Monday session) pending.
+- Fixed the pre-existing backtest data-alignment bug flagged in `[[db-integration-tests]]`
+  memory: `app/backtest/service.py` tolerated up to a flat 5 missing bhavcopy sessions in a
+  study period regardless of the study's length, so a short study (the 3-4 day one in
+  `test_backtest_service.py`) could lose most of its days and silently "complete" with a
+  buried warning instead of failing closed — exactly the silent entry/exit misalignment the
+  test's own comment warned against ("never fill on the next *available* day"). The
+  tolerance is now a configurable fraction of the study's own expected sessions
+  (`BACKTEST_STUDY_GAP_TOLERANCE_PCT`/`_MAX`, default 0.5%/5), which is zero for a short
+  study and keeps the original absolute ceiling's intent (more likely a wrong/delisted
+  symbol) for a long one; the failure message now says so ("date alignment ... cannot be
+  trusted") so the existing test's assertion matches. While investigating, found and fixed a
+  second, unrelated stale assertion in the same test: a non-dividend corporate action inside
+  the study period was changed, in an earlier commit, from a hard failure to an honest
+  warning flagged in `assumptions.corp_action_warning` (consistent with DEC-B: measure, don't
+  model) — correct and intentional, but (a) the test still asserted the old hard-fail
+  behavior, now updated to assert the flag, and (b) the equivalent `session_gap_warning` for
+  the alignment tolerance was never surfaced in the UI at all; both warnings now render on
+  `/backtest`'s results page. A third, separately pre-existing failure in
+  `test_backtest_store.py` turned out to be the test's own fixture never closing its one
+  position (a buy with no matching sell), so `performance()`'s deliberate
+  closed-trades-only calibration guard correctly skipped the `scoring_calibrations` insert;
+  fixed by adding a closing sell to the fixture (and moving the calibration's `available_at`
+  after the study's `evaluated_through`, a look-ahead-bias check the original fixture happened
+  never to reach). All three now pass against the real schema; full DB-backed suite re-run
+  to confirm no other regressions.
+
+## [Unreleased] — BTST workflow, DB-backed regression fixes
+
+- Added the dedicated BTST (buy-today-sell-tomorrow) workflow end to end: `app/scoring/btst.py`
+  evaluates the F&O-aware equity universe from `BTST_EVAL_AFTER_IST` using only already-closed
+  intraday bars (never the forming bar), picks a matched direction per symbol, attaches a
+  cash-and-options side-by-side view (`option_candidate`, badged when no contract is eligible)
+  and historical close-to-next-open gap context (overall and Friday-only, using only sessions
+  strictly before the candidate's own day). Every scan day is persisted, including an explicit
+  no-trade record when nothing qualifies (`app.btst_scans`/`app.btst_candidates`, migration
+  `0035_btst.sql`). `reassess()` resolves `pending` candidates against the verified next
+  session's bhavcopy (`gap_as_expected` / `gap_against` / `flat`), and leaves them `pending`
+  rather than guessing when that session isn't verified yet (weekends, holidays, a late
+  bhavcopy). Added `GET`/`POST /api/scoring/btst(/scan)`, the MCP tool `get_btst_candidates`,
+  a `/btst` frontend page, scheduled jobs (`BTST_SCAN_CRON`/`BTST_REASSESS_CRON`, gated by
+  `BTST_SCAN_ENABLED`, default off), and a Telegram summary when a scan finds candidates
+  (factored the existing `/telegram/test` sender into a shared `app/broker/telegram_notify.py`
+  — still strictly notification-only, per `UPGRADE_PLAN.md`). Covered by 5 data-free unit tests
+  (`test_btst_rules.py`) plus 7 DB-backed tests (`test_btst_db.py`: early-exit paths, scan
+  idempotency, the jsonb round-trip, both reassessment outcomes, and the HTTP routes).
+- Ran the full DB-backed integration suite for the first time this session and fixed what it
+  found: `test_admin_api`'s scheduler-job-list assertion and `test_coverage_e2e`'s summary dict
+  were simply stale against already-built functionality (`reference_ingest`/`fo_history_ingest`
+  jobs; the new `current`/`market_current`/`ready_for_signals` coverage fields). A real
+  regression in `test_phase2_api`'s warmup test was fixed properly: its synthetic daily history
+  started in 2024 regardless of the test's `NOW`, which the new freshness check (correctly)
+  reported as stale; moved the fixture's start date so the history ends on the actual last
+  final session before `NOW`. `test_backtest_service`'s stale strategy count (5, now 10 after
+  the v1/v2 baselines) was fixed; a second, real pre-existing failure in the same test (deleting
+  a middle session no longer fails the backtest run) was confirmed pre-existing — unrelated to
+  any work this session touched — and left for its own investigation, alongside the already-
+  documented `test_backtest_store` calibration-insert gap.
+
+## [Unreleased] — Continuing the accelerated upgrade, read-only Kite positions
+
+- Fixed a freshness-check regression in market analysis: when no live quote was present,
+  every request during regular market hours was unconditionally marked "delayed", regardless
+  of whether the stored candles were actually fresh. Restored the intended behavior (staleness
+  governed by candle age, `bars_stale`).
+- Fixed a job-identity bug: the new live-intraday scanner job was registered under the same
+  name as the existing end-of-day intraday scan, so they shared a lock and their Admin job
+  history was indistinguishable. Gave it its own name.
+- Added `GET /api/kite/positions` and `GET /api/kite/holdings`: a read-only, paisa-exact view
+  of the real Kite broker account's net/day positions and long-term holdings, with an honest
+  `status` (`not_configured` / `not_logged_in` / `unavailable` / `ok`) and per-row exclusion
+  (never silent rounding) of any row Kite sends that isn't paisa-exact. FinTrack still never
+  places or modifies a live order. Exposed in a new `/positions` page and the `get_broker_positions`
+  MCP tool, kept separate from the existing paper-trading `get_positions`.
+- Deleted `app/sandbox/marks.py` and its tests: built and unit-tested but never wired into
+  `app/sandbox/store.py`, and fully redundant with the MTM math already computed inline there.
+  Corrected `docs/PHASE_5_PLAN.md` and `docs/PHASE_5_INTEGRATION.md`, which had understated how
+  much of Phase 5 (auto exits, trailing stops, derivatives margin checks) was already wired.
+- Decided, per `UPGRADE_PLAN.md`'s notification-only Telegram requirement, that Telegram will
+  never gate paper or real order execution; `app/broker/telegram.py`'s approval flow stays
+  unwired, and the unused `app.telegram_approvals` table is scheduled for removal.
+- Added a dev dependency (`pytest`) to `mcp-server/pyproject.toml` so its existing
+  `test_indicator_readiness.py` / `test_signal_history.py` can actually run; they were
+  uncollectable before.
+
+## [Unreleased] — Accelerated upgrade, Phase 1 started
+
+- Recorded the three-phase upgrade and its shared data, decision and regression requirements
+  in `UPGRADE_PLAN.md`; the earlier build plan remains historical context.
+- Added opt-in, bounded rotating intraday catch-up beyond the priority symbols, with a cycle
+  deadline and request timeout. It is disabled by default pending provider and capacity checks.
+- Added within-session candle-age checks to provisional intraday indicators, and MCP readiness
+  metadata distinguishing critical indicator inputs from supplementary fields.
+- Made the existing Data Operations view distinguish historical daily coverage, daily
+  currentness and daily signal readiness from intraday and live quote readiness.
+- Market-hours coverage, special-session calendars, full-universe capacity, live source
+  reconciliation and end-to-end Phase 1 acceptance remain open. These changes are not deployed.
+- Added local scanner evaluation history (migration 0034) and MCP access; it starts retaining
+  evidence after deployment and does not backfill historical evaluations.
+- Added a descriptive overnight stock-gap study with Friday and closing-location filters to
+  the backend, historical studies screen and MCP. Corporate actions and missing benchmark
+  sessions remain explicitly noted limitations; the study does not calculate option returns.
+- Added a notification-only Telegram connection test and configuration status. Event delivery,
+  preferences, history and live connectivity remain unimplemented or unverified.
+
 ## [Unreleased] — Market analysis Phase 2, initial capabilities
 
 - Removed the historical-date selector from the current-analysis page; existing snapshots and backtesting remain available.

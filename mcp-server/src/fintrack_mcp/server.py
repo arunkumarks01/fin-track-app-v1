@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, datetime, time
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -68,6 +69,7 @@ def _fo_underlying(symbol: str) -> str:
     ts = symbol.split(":", 1)[-1] if ":" in symbol else symbol
     return _FO_UNDERLYING.get(ts.upper(), ts.upper())
 
+
 mcp = MCPServer("FinTrack")
 
 SCHEMA_VERSION = "fintrack-mcp.v1"
@@ -76,6 +78,7 @@ SCHEMA_VERSION = "fintrack-mcp.v1"
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
+
 
 def _client() -> httpx.AsyncClient:
     headers = {"Authorization": f"Bearer {_TOKEN}"} if _TOKEN else {}
@@ -95,7 +98,9 @@ def _market_status(now_ist: datetime | None = None) -> str:
     return "closed"
 
 
-def _wrap(data: Any, warnings: list[str] | None = None, missing: list[str] | None = None) -> dict[str, Any]:
+def _wrap(
+    data: Any, warnings: list[str] | None = None, missing: list[str] | None = None
+) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "as_of": _now_ist(),
@@ -108,14 +113,59 @@ def _wrap(data: Any, warnings: list[str] | None = None, missing: list[str] | Non
 
 
 async def _get(http: httpx.AsyncClient, path: str, **params: Any) -> Any:
-    resp = await http.get(path, params={k: v for k, v in params.items() if v is not None})
+    resp = await http.get(
+        path, params={k: v for k, v in params.items() if v is not None}
+    )
     resp.raise_for_status()
     return resp.json()
+
+
+def _indicator_readiness(
+    data: dict[str, Any], interval: str, latest_values: dict[str, Any]
+) -> dict[str, Any]:
+    """Describe technical-data readiness without implying a live trade is safe."""
+    intraday = interval in ("1m", "3m", "5m", "15m", "30m", "1h")
+    freshness = data.get("freshness") or {}
+    status = data.get("status")
+    reasons: list[str] = []
+    if freshness.get("stale") is True:
+        state = "withheld"
+        reasons.append("Candle data is stale or unavailable for the expected session.")
+    elif status and status not in ("ok",):
+        state = "withheld"
+        reasons.append(f"Indicator data is not usable: {status}.")
+    elif freshness.get("stale") is not False or not status:
+        state = "unverified"
+        reasons.append("Candle freshness or indicator status was not provided.")
+    elif intraday and _market_status() == "open":
+        state = "unverified"
+        reasons.append(
+            "Within-session candle freshness has not been validated against an interval-specific threshold."
+        )
+    else:
+        state = "available"
+
+    supplementary_missing = []
+    if intraday:
+        for name, field in (
+            ("vwap", "vwap_paisa"),
+            ("opening_range", "opening_range_high_paisa"),
+        ):
+            if latest_values.get(field) is None:
+                supplementary_missing.append(name)
+    return {
+        "technical_assessment": state,
+        "critical_reasons": reasons,
+        "supplementary_missing": supplementary_missing,
+        "live_trade_assessment": "unverified",
+        "note": "Indicator readiness does not verify a live price or other inputs required for a trade.",
+    }
 
 
 # ---------------------------------------------------------------------------
 # Tools
 # ---------------------------------------------------------------------------
+
 
 @mcp.tool()
 async def get_trading_context(
@@ -153,7 +203,10 @@ async def get_trading_context(
     missing: list[str] = []
 
     # Parse the requested timeframes — default to 5m+D so existing callers are unaffected.
-    requested_tfs = [t.strip() for t in timeframes.split(",") if t.strip()] or ["5m", "D"]
+    requested_tfs = [t.strip() for t in timeframes.split(",") if t.strip()] or [
+        "5m",
+        "D",
+    ]
     intraday_tfs = [t for t in requested_tfs if t not in ("D", "W")]
     is_market_open = _market_status() == "open"
 
@@ -257,10 +310,14 @@ async def get_trading_context(
             account_resp = await http.get("/api/paper/accounts/2")
             account_resp.raise_for_status()
             account_data = account_resp.json()
-            positions = [p for p in account_data.get("positions", []) if p.get("symbol") == sym]
+            positions = [
+                p for p in account_data.get("positions", []) if p.get("symbol") == sym
+            ]
             pending_orders = [
-                o for o in account_data.get("orders", [])
-                if o.get("symbol") == sym and o.get("status") in ("pending", "partially_filled")
+                o
+                for o in account_data.get("orders", [])
+                if o.get("symbol") == sym
+                and o.get("status") in ("pending", "partially_filled")
             ]
         except Exception as exc:
             warnings.append(f"Paper account unavailable: {exc}")
@@ -310,10 +367,14 @@ async def get_trading_context(
         )
 
     if horizon == "premarket" and _market_status() != "closed":
-        warnings.append("Pre-market horizon requested but market is currently open or in post-close.")
+        warnings.append(
+            "Pre-market horizon requested but market is currently open or in post-close."
+        )
 
     if expiry:
-        missing.append("derivatives_context — use get_option_chain or get_futures_data for expiry-specific data")
+        missing.append(
+            "derivatives_context — use get_option_chain or get_futures_data for expiry-specific data"
+        )
 
     return _wrap(
         {
@@ -392,13 +453,50 @@ async def resolve_instrument(
     missing: list[str] = []
 
     query = symbol.upper()
+    if exchange.upper() == "NFO" or expiry or strike is not None or option_type:
+        params: dict[str, Any] = {"underlying": _fo_underlying(query)}
+        if expiry:
+            params["expiry"] = expiry
+        if strike is not None:
+            paisa = Decimal(str(strike)) * 100
+            if paisa != paisa.to_integral_value() or paisa < 0:
+                return _wrap(
+                    None,
+                    warnings=["Strike must be a nonnegative paisa amount."],
+                    missing=["instrument"],
+                )
+            params["strike_paisa"] = int(paisa)
+        if option_type:
+            params["option_type"] = option_type.upper()
+        async with _client() as http:
+            try:
+                resp = await http.get("/api/data/resolve-derivative", params=params)
+                if resp.status_code == 404:
+                    return _wrap(
+                        None,
+                        warnings=[
+                            "No matching NFO contract in the current instrument master."
+                        ],
+                        missing=["instrument"],
+                    )
+                resp.raise_for_status()
+                return _wrap({"query": query, "exchange": "NFO", **resp.json()})
+            except Exception as exc:
+                return _wrap(
+                    None,
+                    warnings=[f"Derivative resolution failed: {exc}"],
+                    missing=["instrument"],
+                )
+
     async with _client() as http:
         try:
             resp = await http.get("/api/market-analysis/symbols", params={"q": query})
             resp.raise_for_status()
             symbols = resp.json().get("symbols", [])
         except Exception as exc:
-            return _wrap(None, warnings=[f"Symbol search failed: {exc}"], missing=["instrument"])
+            return _wrap(
+                None, warnings=[f"Symbol search failed: {exc}"], missing=["instrument"]
+            )
 
     # Filter by exchange prefix
     full_sym = f"{exchange.upper()}:{query}"
@@ -410,12 +508,6 @@ async def resolve_instrument(
             None,
             warnings=[f"No instruments found matching '{symbol}' on {exchange}."],
             missing=["instrument"],
-        )
-
-    # For futures/options, note the limitation
-    if expiry or strike or option_type:
-        missing.append(
-            "tick_size, lot_size, margin — use get_futures_data or get_option_chain for derivatives detail"
         )
 
     return _wrap(
@@ -466,7 +558,9 @@ async def get_market_snapshot(
             try:
                 # Use the candle service for OHLC: the indicators endpoint's rows carry
                 # only indicator values under "values", with no close price at all.
-                daily = await _get(http, "/api/data/candles", symbol=sym, interval="D", count=4)
+                daily = await _get(
+                    http, "/api/data/candles", symbol=sym, interval="D", count=4
+                )
                 daily_bars = daily.get("bars", [])
                 daily_latest = daily_bars[-1] if daily_bars else None
                 # Each branch below shows a different price, so each needs the close of the
@@ -479,26 +573,32 @@ async def get_market_snapshot(
                 tick = live_quotes.get(sym)
                 if tick and tick.get("ltp_paisa"):
                     tick_age = tick.get("age_seconds")
-                    entry.update({
-                        "last_paisa": tick["ltp_paisa"],
-                        "avg_price_paisa": tick.get("atp_paisa"),
-                        "volume": tick.get("volume"),
-                        "oi": tick.get("oi"),
-                        "bid_paisa": tick.get("bid_paisa"),
-                        "ask_paisa": tick.get("ask_paisa"),
-                        "buy_qty": tick.get("buy_qty"),
-                        "sell_qty": tick.get("sell_qty"),
-                        "bar_ts": tick.get("ts"),
-                        "data_age_seconds": tick_age,
-                        "interval": "tick",
-                        "source": "live_tick_capture",
-                        "prev_close_paisa": prev_close,
-                        "change_vs_prev_close_bps": (
-                            round((tick["ltp_paisa"] - prev_close) * 10000 // prev_close)
-                            if prev_close
-                            else None
-                        ),
-                    })
+                    entry.update(
+                        {
+                            "last_paisa": tick["ltp_paisa"],
+                            "avg_price_paisa": tick.get("atp_paisa"),
+                            "volume": tick.get("volume"),
+                            "oi": tick.get("oi"),
+                            "bid_paisa": tick.get("bid_paisa"),
+                            "ask_paisa": tick.get("ask_paisa"),
+                            "buy_qty": tick.get("buy_qty"),
+                            "sell_qty": tick.get("sell_qty"),
+                            "bar_ts": tick.get("ts"),
+                            "data_age_seconds": tick_age,
+                            "interval": "tick",
+                            "source": "live_tick_capture",
+                            "prev_close_paisa": prev_close,
+                            "change_vs_prev_close_bps": (
+                                round(
+                                    (tick["ltp_paisa"] - prev_close)
+                                    * 10000
+                                    // prev_close
+                                )
+                                if prev_close
+                                else None
+                            ),
+                        }
+                    )
                     if not capture_connected:
                         warnings.append(
                             f"{sym}: tick capture is NOT connected — this price is "
@@ -511,7 +611,9 @@ async def get_market_snapshot(
                 # at 16:40 IST and therefore hold nothing for today during the session.
                 bar_used: dict[str, Any] | None = None
                 try:
-                    intraday = await _get(http, "/api/data/candles", symbol=sym, interval="1m", count=2)
+                    intraday = await _get(
+                        http, "/api/data/candles", symbol=sym, interval="1m", count=2
+                    )
                     bars_1m = intraday.get("bars", [])
                     if bars_1m:
                         bar_used = bars_1m[-1]
@@ -526,23 +628,29 @@ async def get_market_snapshot(
                     # This 1m bar may be from an earlier session, so compare against the
                     # close before ITS date, not before today.
                     bar_prev_close = _prev_close_before(daily_bars, _bar_date(bar_used))
-                    entry.update({
-                        "last_paisa": bar_used.get("c"),
-                        "open_paisa": bar_used.get("o"),
-                        "high_paisa": bar_used.get("h"),
-                        "low_paisa": bar_used.get("l"),
-                        "volume": bar_used.get("v"),
-                        "bar_ts": bar_used.get("t"),
-                        "data_age_seconds": bar_age_s,
-                        "interval": "1m",
-                        "source": "stored_1m_candle",
-                        "prev_close_paisa": bar_prev_close,
-                        "change_vs_prev_close_bps": (
-                            round((bar_used["c"] - bar_prev_close) * 10000 // bar_prev_close)
-                            if bar_prev_close and bar_used.get("c")
-                            else None
-                        ),
-                    })
+                    entry.update(
+                        {
+                            "last_paisa": bar_used.get("c"),
+                            "open_paisa": bar_used.get("o"),
+                            "high_paisa": bar_used.get("h"),
+                            "low_paisa": bar_used.get("l"),
+                            "volume": bar_used.get("v"),
+                            "bar_ts": bar_used.get("t"),
+                            "data_age_seconds": bar_age_s,
+                            "interval": "1m",
+                            "source": "stored_1m_candle",
+                            "prev_close_paisa": bar_prev_close,
+                            "change_vs_prev_close_bps": (
+                                round(
+                                    (bar_used["c"] - bar_prev_close)
+                                    * 10000
+                                    // bar_prev_close
+                                )
+                                if bar_prev_close and bar_used.get("c")
+                                else None
+                            ),
+                        }
+                    )
                     if stale and is_open:
                         warnings.append(
                             f"{sym}: 1m candle is {bar_age_s // 3600}h{(bar_age_s % 3600) // 60}m old "
@@ -552,25 +660,35 @@ async def get_market_snapshot(
                 elif daily_latest:
                     # Here the newest daily bar IS the displayed price, so its own prior
                     # session is the reference — not the same value as the live branch uses.
-                    latest_prev_close = _prev_close_before(daily_bars, _bar_date(daily_latest))
-                    entry.update({
-                        "last_paisa": daily_latest.get("c"),
-                        "open_paisa": daily_latest.get("o"),
-                        "high_paisa": daily_latest.get("h"),
-                        "low_paisa": daily_latest.get("l"),
-                        "volume": daily_latest.get("v"),
-                        "bar_ts": daily_latest.get("t"),
-                        "interval": "D",
-                        "source": "stored_daily_close",
-                        "prev_close_paisa": latest_prev_close,
-                        "change_bps": (
-                            round((daily_latest["c"] - latest_prev_close) * 10000 // latest_prev_close)
-                            if latest_prev_close and daily_latest.get("c")
-                            else None
-                        ),
-                    })
+                    latest_prev_close = _prev_close_before(
+                        daily_bars, _bar_date(daily_latest)
+                    )
+                    entry.update(
+                        {
+                            "last_paisa": daily_latest.get("c"),
+                            "open_paisa": daily_latest.get("o"),
+                            "high_paisa": daily_latest.get("h"),
+                            "low_paisa": daily_latest.get("l"),
+                            "volume": daily_latest.get("v"),
+                            "bar_ts": daily_latest.get("t"),
+                            "interval": "D",
+                            "source": "stored_daily_close",
+                            "prev_close_paisa": latest_prev_close,
+                            "change_bps": (
+                                round(
+                                    (daily_latest["c"] - latest_prev_close)
+                                    * 10000
+                                    // latest_prev_close
+                                )
+                                if latest_prev_close and daily_latest.get("c")
+                                else None
+                            ),
+                        }
+                    )
                     if is_open:
-                        warnings.append(f"{sym}: no 1m bars available; showing yesterday's daily close.")
+                        warnings.append(
+                            f"{sym}: no 1m bars available; showing yesterday's daily close."
+                        )
                 else:
                     entry["error"] = "No candles available"
                     missing.append(sym)
@@ -585,17 +703,19 @@ async def get_market_snapshot(
         if capture_connected:
             warnings.append(
                 "Live prices are from the Kite tick capture (seconds old) — check each "
-                "symbol's data_age_seconds. Stored 1m/daily bars still hold yesterday's "
-                "data until the 16:40 IST batch ingest."
+                "symbol's data_age_seconds. Stored 1m/daily bars update separately; check "
+                "their bar_ts before using indicators."
             )
         else:
             warnings.append(
-                "Tick capture is NOT connected, so no price here is current. Stored 1m "
-                "bars batch-load at 16:40 IST, so during market hours they hold yesterday's "
-                "close. Check data_age_seconds on every symbol before acting."
+                "Tick capture is NOT connected, so no price here is current. Stored bars "
+                "may be from earlier sessions; check bar_ts and data_age_seconds."
             )
     else:
-        warnings.append("Market is closed. Prices are yesterday's official Kite-adjusted close.")
+        warnings.append(
+            "Market is closed. Stored prices may be from different sessions; check each "
+            "bar_ts and data_age_seconds before using them."
+        )
     return _wrap(results, warnings=warnings, missing=missing)
 
 
@@ -627,11 +747,15 @@ async def get_live_quote(
     async with _client() as http:
         try:
             data = await _get(
-                http, "/api/data/quote",
-                symbols=",".join(wanted), lookback_minutes=lookback_minutes,
+                http,
+                "/api/data/quote",
+                symbols=",".join(wanted),
+                lookback_minutes=lookback_minutes,
             )
         except Exception as exc:
-            return _wrap(None, warnings=[f"Quote fetch failed: {exc}"], missing=["quotes"])
+            return _wrap(
+                None, warnings=[f"Quote fetch failed: {exc}"], missing=["quotes"]
+            )
 
     warnings: list[str] = []
     if not data.get("capture_connected"):
@@ -672,7 +796,9 @@ async def get_historical_candles(
     missing: list[str] = []
 
     if adjustment == "as_traded" and interval not in ("1m", "D"):
-        warnings.append("as_traded adjustment is only available for 1m and D intervals; returning adjusted bars.")
+        warnings.append(
+            "as_traded adjustment is only available for 1m and D intervals; returning adjusted bars."
+        )
         adjustment = "adjusted"
 
     async with _client() as http:
@@ -682,12 +808,20 @@ async def get_historical_candles(
                 "/api/data/candles",
                 symbol=symbol.upper(),
                 interval=interval,
-                adjustment=adjustment,
+                adjustment="raw" if adjustment == "as_traded" else adjustment,
                 count=min(limit, 500),
             )
         except httpx.HTTPStatusError as exc:
-            err = exc.response.json() if exc.response.headers.get("content-type", "").startswith("application/json") else str(exc)
-            return _wrap(None, warnings=[f"Candle fetch failed: {err}"], missing=["candles"])
+            err = (
+                exc.response.json()
+                if exc.response.headers.get("content-type", "").startswith(
+                    "application/json"
+                )
+                else str(exc)
+            )
+            return _wrap(
+                None, warnings=[f"Candle fetch failed: {err}"], missing=["candles"]
+            )
 
     bars = data.get("bars", [])
     return _wrap(
@@ -735,23 +869,46 @@ async def get_technical_indicators(
                 symbol=symbol.upper(),
                 interval=interval,
                 count=min(count, 500),
+                provisional=interval in ("1m", "3m", "5m", "15m", "30m", "1h"),
             )
         except httpx.HTTPStatusError as exc:
-            err = exc.response.json() if exc.response.headers.get("content-type", "").startswith("application/json") else str(exc)
-            return _wrap(None, warnings=[f"Indicator fetch failed: {err}"], missing=["indicators"])
+            err = (
+                exc.response.json()
+                if exc.response.headers.get("content-type", "").startswith(
+                    "application/json"
+                )
+                else str(exc)
+            )
+            return _wrap(
+                None,
+                warnings=[f"Indicator fetch failed: {err}"],
+                missing=["indicators"],
+            )
 
     # Check which fields are actually missing vs present in the response.
     bars = data.get("bars", []) or data.get("rows", [])
     latest_bar: dict[str, Any] = bars[-1] if bars else {}
+    latest_values = latest_bar.get("values") or {}
     if interval in ("1m", "3m", "5m", "15m", "30m", "1h"):
-        if latest_bar.get("vwap") is None and latest_bar.get("vwap_paisa") is None:
-            missing.append("vwap — only available intraday when sufficient bars exist in this session")
-        if latest_bar.get("opening_range_high") is None:
-            missing.append("opening_range — not in indicator engine; derive from first 15m bars manually")
+        if latest_values.get("vwap_paisa") is None:
+            missing.append(
+                "vwap — only available intraday when sufficient bars exist in this session"
+            )
+        if latest_values.get("opening_range_high_paisa") is None:
+            missing.append("opening_range — unavailable for this session")
 
     # Expose data freshness clearly.
     freshness = data.get("freshness") or {}
     latest_ts = latest_bar.get("t")
+    if freshness.get("stale"):
+        warnings.append(
+            f"Indicators are stale: latest candle session {freshness.get('latest_candle_session')}; "
+            f"expected {freshness.get('expected_session')}."
+        )
+    elif data.get("provisional") and _market_status() == "open":
+        age = freshness.get("candle_age_seconds")
+        if age is not None and age > 900:
+            warnings.append(f"Intraday indicators lag the market by {age} seconds.")
 
     return _wrap(
         {
@@ -761,6 +918,7 @@ async def get_technical_indicators(
             "latest_bar_ts_note": "Unix seconds UTC — convert to IST for local time",
             "freshness": freshness,
             **data,
+            "assessment_readiness": _indicator_readiness(data, interval, latest_values),
             "note": "EMA periods, RSI period and ATR period are from FinTrack analytics config. Units: paisa for prices, % for RSI.",
             "source": "fintrack_analytics_engine",
         },
@@ -784,10 +942,10 @@ async def get_option_chain(
 
     Note: Option chain data comes from 5-minute NSE snapshots stored by FinTrack.
     IV and Greeks (delta, gamma, theta, vega, rho) are computed per-contract using
-    Black-Scholes-Merton when a valid two-sided quote exists. Bid/ask spread is not stored.
+    Black-Scholes-Merton when a valid two-sided quote exists. Spread is computed from bid/ask.
     """
     warnings: list[str] = []
-    missing = ["bid_ask_spread", "theoretical_price"]
+    missing = ["theoretical_price"]
 
     sym = underlying.upper()
     async with _client() as http:
@@ -795,8 +953,6 @@ async def get_option_chain(
             # Backend expects `underlying` (not `symbol`) — the F&O tradingsymbol.
             fo_sym = _fo_underlying(sym)
             params: dict[str, Any] = {"underlying": fo_sym}
-            if expiry:
-                params["as_of"] = expiry
             resp = await http.get("/api/analytics/options", params=params)
             resp.raise_for_status()
             data = resp.json()
@@ -804,18 +960,30 @@ async def get_option_chain(
             if exc.response.status_code == 404:
                 return _wrap(
                     None,
-                    warnings=[f"No option chain data for {sym}. Ensure the symbol is a valid NSE F&O underlying and that chain snapshots have been captured."],
+                    warnings=[
+                        f"No option chain data for {sym}. Ensure the symbol is a valid NSE F&O underlying and that chain snapshots have been captured."
+                    ],
                     missing=["option_chain"],
                 )
-            return _wrap(None, warnings=[f"Option chain fetch failed: {exc}"], missing=["option_chain"])
+            return _wrap(
+                None,
+                warnings=[f"Option chain fetch failed: {exc}"],
+                missing=["option_chain"],
+            )
         except Exception as exc:
-            return _wrap(None, warnings=[f"Option chain unavailable: {exc}"], missing=["option_chain"])
+            return _wrap(
+                None,
+                warnings=[f"Option chain unavailable: {exc}"],
+                missing=["option_chain"],
+            )
 
     warnings.append(
         "IV and Greeks use Black-Scholes-Merton with positive two-sided quote midpoint. "
         "Rates and dividends are configurable; check the response for pricing_model details."
     )
-    warnings.append("Bid/ask spread is not stored. OI change is vs prior snapshot, not prior day.")
+    warnings.append(
+        "Bid/ask spread is derived from stored bid and ask. OI change compares with the prior session; intraday OI change compares with the prior same-session snapshot when available."
+    )
     warnings.append(
         "greeks.gamma_per_paisa, greeks.theta_paisa_per_day, greeks.vega_paisa_per_vol_point, "
         "greeks.rho_paisa_per_rate_point — all in integer-paisa units."
@@ -828,8 +996,9 @@ async def get_option_chain(
     if expiry:
         filtered_expiries = [e for e in all_expiries if e.get("expiry") == expiry]
         if not filtered_expiries:
-            warnings.append(f"No data for expiry {expiry}. Available: {[e.get('expiry') for e in all_expiries]}")
-            filtered_expiries = all_expiries[:1]  # fall back to nearest
+            warnings.append(
+                f"No data for expiry {expiry}. Available: {[e.get('expiry') for e in all_expiries]}"
+            )
     else:
         filtered_expiries = all_expiries[:1]  # nearest expiry only
 
@@ -839,15 +1008,23 @@ async def get_option_chain(
             # Find ATM index across sorted unique strikes.
             strikes = sorted({c["strike_paisa"] for c in contracts})
             if strikes:
-                atm_idx = min(range(len(strikes)), key=lambda i: abs(strikes[i] - spot_paisa))
-                lo, hi = max(0, atm_idx - strike_range), min(len(strikes) - 1, atm_idx + strike_range)
+                atm_idx = min(
+                    range(len(strikes)), key=lambda i: abs(strikes[i] - spot_paisa)
+                )
+                lo, hi = (
+                    max(0, atm_idx - strike_range),
+                    min(len(strikes) - 1, atm_idx + strike_range),
+                )
                 valid = set(strikes[lo : hi + 1])
                 exp["contracts"] = [c for c in contracts if c["strike_paisa"] in valid]
                 exp["atm_strike_paisa"] = strikes[atm_idx]
                 exp["strikes_shown"] = len(valid)
                 exp["strikes_total"] = len(strikes)
 
-    result = {**{k: v for k, v in data.items() if k != "expiries"}, "expiries": filtered_expiries}
+    result = {
+        **{k: v for k, v in data.items() if k != "expiries"},
+        "expiries": filtered_expiries,
+    }
     return _wrap(result, warnings=warnings, missing=missing)
 
 
@@ -866,11 +1043,16 @@ async def get_futures_data(
     Rollover analysis and intraday futures prices are not available.
     """
     warnings: list[str] = [
-        "Futures data is from NSE's END-OF-DAY F&O bhavcopy only. "
-        "Intraday futures price, intraday OI changes, and live basis are NOT available. "
+        "Futures history is from NSE's end-of-day F&O bhavcopy. "
         "For intraday futures price use get_market_snapshot with the futures symbol.",
     ]
-    missing = ["intraday_futures_oi", "intraday_futures_price", "rollover_cost", "bid_ask_spread", "live_basis"]
+    missing = [
+        "intraday_futures_oi",
+        "intraday_futures_price",
+        "rollover_cost",
+        "bid_ask_spread",
+        "live_basis",
+    ]
 
     sym = underlying.upper()
     # Map index display names to F&O underlying symbols (e.g. "NIFTY BANK" → "BANKNIFTY")
@@ -880,7 +1062,11 @@ async def get_futures_data(
         try:
             # The endpoint takes underlying/opt_type/days, not symbol/instrument_type.
             # NSE's F&O bhavcopy lags by days, so look back far enough to find a session.
-            params: dict[str, Any] = {"underlying": fo_sym, "opt_type": "FUT", "days": 30}
+            params: dict[str, Any] = {
+                "underlying": fo_sym,
+                "opt_type": "FUT",
+                "days": 30,
+            }
             if expiry:
                 params["expiry"] = expiry
             resp = await http.get("/api/data/fo-daily", params=params)
@@ -894,12 +1080,16 @@ async def get_futures_data(
             resp.raise_for_status()
             data = resp.json()
         except Exception as exc:
-            warnings.append(f"Futures data unavailable: {exc}. This endpoint may not be exposed yet.")
+            warnings.append(f"Futures data unavailable: {exc}.")
             missing.append("futures_data")
             return _wrap(None, warnings=warnings, missing=missing)
 
-    warnings.append("Daily data is from NSE F&O bhavcopy — end-of-day settlement prices and OI.")
-    warnings.append("'Long buildup' and 'short covering' labels are inferences from price+OI direction; treat as signals, not confirmations.")
+    warnings.append(
+        "Daily data is from NSE F&O bhavcopy — end-of-day settlement prices and OI."
+    )
+    warnings.append(
+        "'Long buildup' and 'short covering' labels are inferences from price+OI direction; treat as signals, not confirmations."
+    )
 
     # Also fetch intraday OI if available (requires Kite and the futures_oi_intraday job).
     intraday_oi: dict[str, Any] | None = None
@@ -913,14 +1103,11 @@ async def get_futures_data(
                 intraday_oi = oi_resp.json()
                 missing[:] = [m for m in missing if m != "intraday_futures_oi"]
             elif oi_resp.status_code == 404:
-                missing_intraday_msg = (
-                    "intraday_futures_oi — requires Kite connection and "
-                    "futures_oi_intraday job to be running during market hours"
-                )
-                if "intraday_futures_oi" not in missing:
-                    missing.append(missing_intraday_msg)
+                warnings.append("No intraday futures OI snapshots for this underlying.")
         except Exception:
             pass
+    if intraday_oi is None:
+        warnings.append("Intraday futures OI is unavailable for this underlying.")
 
     return _wrap(
         {**data, "intraday_oi": intraday_oi},
@@ -942,12 +1129,18 @@ async def get_index_constituents(
     Per-constituent VWAP and intraday estimated index contribution are not available.
     """
     warnings: list[str] = []
-    missing = ["vwap_per_constituent", "estimated_index_contribution", "weight_dates_intraday"]
+    missing = [
+        "vwap_per_constituent",
+        "estimated_index_contribution",
+        "weight_dates_intraday",
+    ]
 
     sym = index.upper()
     async with _client() as http:
         try:
-            resp = await http.get("/api/data/index-constituents", params={"symbol": sym})
+            resp = await http.get(
+                "/api/data/index-constituents", params={"symbol": sym}
+            )
             if resp.status_code == 404:
                 warnings.append(
                     f"No constituent data loaded for {sym}. "
@@ -971,6 +1164,26 @@ async def get_index_constituents(
     )
     missing.append("weight_pct — not published in NSE's constituent CSVs")
     return _wrap(data, warnings=warnings, missing=missing)
+
+
+@mcp.tool()
+async def get_market_brief() -> dict[str, Any]:
+    """Get the same saved market assessment, changes and limitations shown on the dashboard."""
+    async with _client() as http:
+        try:
+            response = await http.get("/api/scoring/market-brief")
+            response.raise_for_status()
+            brief = response.json()
+        except Exception as exc:
+            return _wrap(
+                None,
+                warnings=[f"Market assessment unavailable: {exc}"],
+                missing=["market_assessment"],
+            )
+    warnings = list(brief.get("limitations") or [])
+    if not brief.get("current"):
+        warnings.append("Saved assessment is not confirmed current.")
+    return _wrap(brief, warnings=warnings, missing=brief.get("missing") or [])
 
 
 @mcp.tool()
@@ -1021,13 +1234,17 @@ async def get_market_context(
             missing.append("participant_fo_positions")
             warnings.append(f"Participant F&O positioning unavailable: {exc}")
 
-    warnings.append("GIFT Nifty and global indices are NOT stored by FinTrack. Use an external source.")
+    warnings.append(
+        "GIFT Nifty and global indices are NOT stored by FinTrack. Use an external source."
+    )
     warnings.append(
         "FII/DII cash-market flows (equity segment) are NOT stored. "
         "What IS available: participant F&O OI and volume (FII, DII, Pro, Client) from NSE's archive — "
         "these are futures + options contract positions, not cash equity inflows."
     )
-    warnings.append("'Long buildup' or 'short covering' inferences are directional signals, not confirmed outcomes.")
+    warnings.append(
+        "'Long buildup' or 'short covering' inferences are directional signals, not confirmed outcomes."
+    )
 
     return _wrap(
         {
@@ -1063,15 +1280,28 @@ async def scan_market(
             resp.raise_for_status()
             wrapper = resp.json()
         except Exception as exc:
-            return _wrap(None, warnings=[f"Scan fetch failed: {exc}"], missing=["scan_results"])
+            return _wrap(
+                None, warnings=[f"Scan fetch failed: {exc}"], missing=["scan_results"]
+            )
 
         latest = wrapper.get("latest") or {}
-        matches = latest.get("matches", [])[:limit]
+        if not wrapper.get("latest_current"):
+            return _wrap(
+                {
+                    "horizon": horizon,
+                    "as_of": latest.get("as_of"),
+                    "expected_source_session": wrapper.get("expected_source_session"),
+                    "count": 0,
+                    "candidates": [],
+                },
+                warnings=["Saved scan is not confirmed current; candidates withheld."],
+                missing=["current_scan_results"],
+            )
+        matches = latest.get("matches", [])[: max(0, min(limit, 50))]
 
-        # Enrich top matches with trade plans (stop/target/sizing) via candidates endpoint.
-        # Stored scans don't include trade plans; we fetch them on-demand for the top results.
+        # Re-evaluate saved matches before presenting them as current candidates.
         plans_cache: dict[str, dict[str, Any]] = {}
-        for m in matches[:10]:  # limit enrichment to avoid too many calls
+        for m in matches:
             sym = m.get("symbol", "")
             try:
                 cand_resp = await http.get(
@@ -1083,46 +1313,109 @@ async def scan_market(
             except Exception:
                 pass
 
+        quotes: dict[str, Any] = {}
+        capture_connected = False
+        if _market_status() == "open" and matches:
+            try:
+                quote_resp = await http.get(
+                    "/api/data/quote",
+                    params={
+                        "symbols": ",".join(m.get("symbol", "") for m in matches[:50])
+                    },
+                )
+                quote_resp.raise_for_status()
+                quote_data = quote_resp.json()
+                capture_connected = bool(quote_data.get("capture_connected"))
+                quotes = quote_data.get("quotes", {}) if capture_connected else {}
+            except Exception:
+                pass
+
     condensed = []
+    warnings = [
+        "Scan results are stored snapshots; scores are rule scores, not win probabilities."
+    ]
+    if _market_status() == "open" and not capture_connected:
+        warnings.append(
+            "Live price and stop levels could not be verified because tick capture is unavailable."
+        )
+    invalidated: list[str] = []
     for m in matches:
         sym = m.get("symbol", "")
         score = m.get("score", {})
         evaluations = m.get("evaluations", [])
 
-        # Merge in live trade plans if we fetched them.
+        current = plans_cache.get(sym)
+        if current is None or current.get("data_status") not in ("ok", "warming_up"):
+            invalidated.append(sym)
+            continue
+        quote = quotes.get(sym, {})
+        quote_age = quote.get("age_seconds")
+        price = (
+            quote.get("ltp_paisa")
+            if isinstance(quote_age, (int, float)) and 0 <= quote_age <= 60
+            else None
+        )
+
+        # A stored strategy must still match and must not have breached its current stop.
         live_evals: dict[str, dict[str, Any]] = {}
-        if sym in plans_cache:
-            for ev in plans_cache[sym].get("evaluations", []):
+        if current:
+            for ev in current.get("evaluations", []):
                 live_evals[ev.get("id", "")] = ev
 
         strategies = []
         for ev in evaluations:
             ev_id = ev.get("id", "")
-            live = live_evals.get(ev_id, ev)
+            live = live_evals.get(ev_id)
+            if live is None:
+                continue
+            status = live.get("status")
+            evidence = live.get("evidence") or []
+            developing = live.get("scan_status") == "developing"
+            if status != "matched" and not developing:
+                continue
             plan = live.get("trade_plan") or {}
             levels = plan.get("levels") or {}
             sizing = plan.get("sizing") or {}
-            strategies.append({
-                "strategy": ev.get("name"),          # field is "name", not "strategy_name"
-                "direction": ev.get("direction"),
-                "status": ev.get("status"),
-                "stop_paisa": levels.get("stop_paisa"),
-                "target_paisa": levels.get("target_paisa"),
-                "entry_paisa": levels.get("entry_paisa"),
-                "risk_reward": levels.get("risk_reward"),
-                "units": sizing.get("units"),
-                "conviction": live.get("conviction"),
-            })
-        condensed.append({
-            "symbol": sym,
-            "kind": m.get("kind"),
-            "score": score.get("total"),
-            "blocked": score.get("blocked"),
-            "trend_direction": m.get("trend_direction") or (
-                plans_cache.get(sym, {}).get("trend", {}) or {}
-            ).get("direction"),
-            "strategies": strategies,
-        })
+            stop = levels.get("stop_paisa")
+            if (
+                price is not None
+                and stop is not None
+                and (
+                    (ev.get("direction") == "long" and price <= stop)
+                    or (ev.get("direction") == "short" and price >= stop)
+                )
+            ):
+                invalidated.append(sym)
+                continue
+            strategies.append(
+                {
+                    "strategy": ev.get("name"),  # field is "name", not "strategy_name"
+                    "direction": ev.get("direction"),
+                    "status": "developing" if developing else "confirmed",
+                    "evidence": evidence,
+                    "invalidation": live.get("invalidation"),
+                    "stop_paisa": levels.get("stop_paisa"),
+                    "target_paisa": levels.get("target_paisa"),
+                    "entry_paisa": levels.get("entry_paisa"),
+                    "risk_reward": levels.get("risk_reward"),
+                    "units": sizing.get("units"),
+                    "conviction": live.get("conviction"),
+                }
+            )
+        if not strategies:
+            invalidated.append(sym)
+            continue
+        condensed.append(
+            {
+                "symbol": sym,
+                "kind": m.get("kind"),
+                "score": score.get("total"),
+                "blocked": score.get("blocked"),
+                "trend_direction": m.get("trend_direction")
+                or (current.get("trend", {}) or {}).get("direction"),
+                "strategies": strategies,
+            }
+        )
 
     return _wrap(
         {
@@ -1134,8 +1427,77 @@ async def scan_market(
             "candidates": condensed,
             "note": "Scores are pipeline scores from FinTrack's swing strategy rules. Not a price prediction.",
         },
-        warnings=["Scan results are stored snapshots — they are not recomputed on each call."],
+        warnings=warnings
+        + (
+            [
+                f"Excluded changed or stop-breached candidates: {sorted(set(invalidated))}"
+            ]
+            if invalidated
+            else []
+        ),
     )
+
+
+@mcp.tool()
+async def get_scanner_signal_history(
+    horizon: str = "swing", symbol: str | None = None, limit: int = 100
+) -> dict[str, Any]:
+    """Get retained scanner evaluations and contemporaneous evidence, including non-matches.
+
+    Lifecycle states describe observed evaluations, not future outcomes. History starts
+    when signal retention is enabled; older saved scans may not contain evaluations.
+    """
+    if horizon not in ("swing", "intraday"):
+        return _wrap(
+            None, warnings=["Horizon must be swing or intraday."], missing=["signals"]
+        )
+    params: dict[str, Any] = {"mode": horizon, "limit": max(1, min(limit, 1000))}
+    if symbol:
+        params["symbol"] = symbol.upper()
+    async with _client() as http:
+        try:
+            data = await _get(http, "/api/scoring/signals", **params)
+        except Exception as exc:
+            return _wrap(
+                None,
+                warnings=[f"Signal history unavailable: {exc}"],
+                missing=["signals"],
+            )
+    return _wrap(data)
+
+
+@mcp.tool()
+async def get_btst_candidates(limit: int = 10) -> dict[str, Any]:
+    """Get recent BTST (buy-today-sell-tomorrow) scan days: candidates, evidence and outcomes.
+
+    Each candidate is identified late in the session from already-closed intraday bars, then
+    ranked against the others by `rank`/`rank_score` — the weakest evidence margin, never a
+    probability — with `rank_change` explaining what moved since the immediately preceding
+    scan the same trade day (a scan day can be re-run through the eligible window; only the
+    latest scan of a day keeps full detail, an earlier superseded one keeps a rank-only
+    snapshot). Each candidate carries: a cash close plus (when eligible) an options side,
+    `comparison` (cash-vs-options: liquidity, IV, time decay, weekend risk), `scenarios`
+    (gap-up/flat/gap-down projections), `event_risk` (recent announcements, upcoming board
+    meetings, economic events over the hold), historical overnight-gap context for the
+    symbol, `still_active`/`invalidated_at` (dropped from a later rescan the same day, kept
+    for research, never deleted), `premarket_outcome` (a live, provisional check shortly
+    after the next session opens — distinct from `outcome`, the audited, verified-bhavcopy
+    result once the next session's close is final). A scan day with zero candidates is still
+    returned (an explicit no-trade record), not silence. This is research/education only:
+    FinTrack never places or gates an order on a BTST signal.
+
+    Args:
+        limit: Most recent scan days to return (default 10, max 90).
+    """
+    async with _client() as http:
+        try:
+            data = await _get(http, "/api/scoring/btst", limit=max(1, min(limit, 90)))
+        except Exception as exc:
+            return _wrap(
+                None, warnings=[f"BTST history unavailable: {exc}"], missing=["btst"]
+            )
+    warnings = [] if data.get("enabled") else ["BTST scheduled scanning is disabled."]
+    return _wrap(data, warnings=warnings)
 
 
 @mcp.tool()
@@ -1157,7 +1519,11 @@ async def get_positions(
             resp.raise_for_status()
             data = resp.json()
         except Exception as exc:
-            return _wrap(None, warnings=[f"Paper account unavailable: {exc}"], missing=["positions"])
+            return _wrap(
+                None,
+                warnings=[f"Paper account unavailable: {exc}"],
+                missing=["positions"],
+            )
 
     account_meta = data.get("account", {})
     positions = data.get("positions", [])
@@ -1177,6 +1543,263 @@ async def get_positions(
         },
         warnings=["Paper trading simulation — not real execution."],
     )
+
+
+@mcp.tool()
+async def get_broker_positions(symbol: str | None = None) -> dict[str, Any]:
+    """Get the real Kite account's open net/day positions and long-term holdings.
+
+    Read-only: FinTrack never places or modifies a live order (PAPER_MODE=true). This
+    only observes positions and holdings the user already manages directly in Kite — use
+    get_positions for the separate paper-trading simulation.
+
+    Args:
+        symbol: Optional filter to one instrument (EXCHANGE:TRADINGSYMBOL).
+    """
+    async with _client() as http:
+        try:
+            pos_resp = await http.get("/api/kite/positions")
+            pos_resp.raise_for_status()
+            positions = pos_resp.json()
+        except Exception as exc:
+            return _wrap(
+                None, warnings=[f"Positions unavailable: {exc}"], missing=["positions"]
+            )
+        try:
+            hold_resp = await http.get("/api/kite/holdings")
+            hold_resp.raise_for_status()
+            holdings = hold_resp.json()
+        except Exception as exc:
+            holdings = {"status": "unavailable", "holdings": []}
+            warnings_extra = [f"Holdings unavailable: {exc}"]
+        else:
+            warnings_extra = []
+
+    status = positions.get("status")
+    warnings = list(warnings_extra)
+    if status != "ok":
+        warnings.append(
+            f"Kite positions status: {status}. Values below may be empty or stale."
+        )
+    if holdings.get("status") not in ("ok",) and not warnings_extra:
+        warnings.append(f"Kite holdings status: {holdings.get('status')}.")
+
+    def _filter(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not symbol:
+            return rows
+        key = symbol.upper()
+        return [
+            r
+            for r in rows
+            if key
+            in (r.get("tradingsymbol"), f"{r.get('exchange')}:{r.get('tradingsymbol')}")
+        ]
+
+    net = _filter(positions.get("net", []))
+    day = _filter(positions.get("day", []))
+    held = _filter(holdings.get("holdings", []))
+    if positions.get("unparseable") or holdings.get("unparseable"):
+        warnings.append(
+            "Some rows from Kite could not be parsed to exact paisa and were excluded."
+        )
+
+    return _wrap(
+        {
+            "status": status,
+            "net_positions": net,
+            "day_positions": day,
+            "holdings": held,
+            "generated_at": positions.get("generated_at"),
+            "risk_summary": positions.get("risk_summary"),
+        },
+        warnings=warnings,
+    )
+
+
+@mcp.tool()
+async def get_event_study_catalog() -> dict[str, Any]:
+    """List every available event study with its plain-English research question and
+    parameter schema, inspectable before running any study."""
+    async with _client() as http:
+        try:
+            data = await _get(http, "/api/backtest/event-studies")
+        except Exception as exc:
+            return _wrap(
+                None, warnings=[f"Catalog unavailable: {exc}"], missing=["catalog"]
+            )
+    return _wrap(data)
+
+
+_EVENT_STUDY_PATHS = {
+    "overnight_gap": "/api/backtest/event-studies/overnight-gap",
+    "rsi_extension": "/api/backtest/event-studies/rsi-extension",
+    "ema_extension": "/api/backtest/event-studies/ema-extension",
+    "retest": "/api/backtest/event-studies/retest",
+    "closing_momentum": "/api/backtest/event-studies/closing-momentum",
+    "day_of_week": "/api/backtest/event-studies/day-of-week",
+}
+
+
+@mcp.tool()
+async def run_event_study(
+    study: str,
+    symbol: str,
+    start_day: str,
+    end_day: str,
+    period: int | None = None,
+    direction: str | None = None,
+    threshold: float | None = None,
+    extension_pct: float | None = None,
+    lookback_sessions: int | None = None,
+    tolerance_pct: float | None = None,
+    level: str | None = None,
+    min_close_location: float | None = None,
+    signal_weekday: str | None = None,
+    horizon_sessions: int | None = None,
+    friday_only: bool | None = None,
+) -> dict[str, Any]:
+    """Run one descriptive event study. Call get_event_study_catalog first to see the exact
+    research question and which parameters each study accepts.
+
+    Args:
+        study: one of overnight_gap, rsi_extension, ema_extension, retest, closing_momentum,
+            day_of_week.
+        symbol: EXCHANGE:TRADINGSYMBOL.
+        start_day, end_day: ISO YYYY-MM-DD.
+        Remaining args are study-specific filters; pass only the ones the chosen study uses
+        (see get_event_study_catalog) — unused ones are ignored.
+
+    Every result is descriptive only: it reports sample size and distribution shape, never a
+    validated probability. Review limitations and sample size before drawing conclusions.
+    """
+    path = _EVENT_STUDY_PATHS.get(study)
+    if path is None:
+        return _wrap(
+            None,
+            warnings=[
+                f"Unknown study '{study}'. Call get_event_study_catalog for the list."
+            ],
+            missing=["study"],
+        )
+    try:
+        async with _client() as http:
+            data = await _get(
+                http,
+                path,
+                symbol=symbol.upper(),
+                start_day=start_day,
+                end_day=end_day,
+                period=period,
+                direction=direction,
+                threshold=threshold,
+                extension_pct=extension_pct,
+                lookback_sessions=lookback_sessions,
+                tolerance_pct=tolerance_pct,
+                level=level,
+                min_close_location=min_close_location,
+                signal_weekday=signal_weekday,
+                horizon_sessions=horizon_sessions,
+                friday_only=str(friday_only).lower()
+                if friday_only is not None
+                else None,
+            )
+    except Exception as exc:
+        return _wrap(
+            None, warnings=[f"Event study unavailable: {exc}"], missing=["study_result"]
+        )
+    return _wrap(data, warnings=data.get("limitations", []))
+
+
+@mcp.tool()
+async def get_notification_settings() -> dict[str, Any]:
+    """Get Telegram notification configuration: whether it's configured, per-category
+    subscription preferences (enabled/cooldown/critical), and the quiet-hours window."""
+    async with _client() as http:
+        try:
+            status = await _get(http, "/api/notifications/status")
+            preferences = await _get(http, "/api/notifications/preferences")
+            quiet_hours = await _get(http, "/api/notifications/quiet-hours")
+        except Exception as exc:
+            return _wrap(
+                None,
+                warnings=[f"Notification settings unavailable: {exc}"],
+                missing=["notification_settings"],
+            )
+    return _wrap(
+        {"status": status, "preferences": preferences, "quiet_hours": quiet_hours}
+    )
+
+
+@mcp.tool()
+async def get_notification_history(limit: int = 50) -> dict[str, Any]:
+    """Get recent Telegram delivery history: what was sent, suppressed (quiet hours or
+    dedup/cooldown) or failed, and when. Telegram is notification-only; nothing here reflects
+    a trade decision.
+
+    Args:
+        limit: Maximum number of recent delivery records to return (default 50, max 500).
+    """
+    async with _client() as http:
+        try:
+            data = await _get(http, "/api/notifications/deliveries", limit=limit)
+        except Exception as exc:
+            return _wrap(
+                None,
+                warnings=[f"Delivery history unavailable: {exc}"],
+                missing=["deliveries"],
+            )
+    return _wrap(data)
+
+
+@mcp.tool()
+async def get_trading_journal(account_id: int = 2, limit: int = 100) -> dict[str, Any]:
+    """Get the paper account's decision journal: thesis, review, recorded decision quality
+    (kept distinct from P&L) and contemporaneous timed evidence, newest first.
+
+    Args:
+        account_id: Paper account id (default 2).
+        limit: Maximum entries to return (default 100, max 200).
+    """
+    async with _client() as http:
+        try:
+            data = await _get(
+                http, f"/api/paper/accounts/{account_id}/journal", limit=limit
+            )
+        except Exception as exc:
+            return _wrap(
+                None, warnings=[f"Journal unavailable: {exc}"], missing=["journal"]
+            )
+    return _wrap(data)
+
+
+@mcp.tool()
+async def get_journal_missed_opportunities(
+    account_id: int = 2, since_day: str | None = None, limit: int = 200
+) -> dict[str, Any]:
+    """Get confirmed scanner signals this account never journalled, using only the
+    information that was available at the time (the scanner's own retained observation,
+    never a later outcome) — helps review what was missed without hindsight bias.
+
+    Args:
+        account_id: Paper account id (default 2).
+        since_day: ISO YYYY-MM-DD; defaults to 30 days back server-side.
+        limit: Maximum entries to return (default 200, max 500).
+    """
+    async with _client() as http:
+        try:
+            data = await _get(
+                http,
+                f"/api/paper/accounts/{account_id}/journal-missed-opportunities",
+                since_day=since_day,
+                limit=limit,
+            )
+        except Exception as exc:
+            return _wrap(
+                None,
+                warnings=[f"Missed-opportunities view unavailable: {exc}"],
+                missing=["entries"],
+            )
+    return _wrap(data)
 
 
 @mcp.tool()
@@ -1201,7 +1824,9 @@ async def get_trade_history(
             resp.raise_for_status()
             data = resp.json()
         except Exception as exc:
-            return _wrap(None, warnings=[f"Paper account unavailable: {exc}"], missing=["fills"])
+            return _wrap(
+                None, warnings=[f"Paper account unavailable: {exc}"], missing=["fills"]
+            )
 
     fills = data.get("fills", [])
     if symbol:
@@ -1234,7 +1859,11 @@ async def get_account_summary(account_id: int = 2) -> dict[str, Any]:
             resp.raise_for_status()
             data = resp.json()
         except Exception as exc:
-            return _wrap(None, warnings=[f"Paper account unavailable: {exc}"], missing=["account"])
+            return _wrap(
+                None,
+                warnings=[f"Paper account unavailable: {exc}"],
+                missing=["account"],
+            )
 
     account_meta = data.get("account", {})
     positions = data.get("positions", [])
@@ -1282,16 +1911,21 @@ async def get_data_health(
             warnings.append("Health endpoint unavailable.")
 
         coverage = None
-        if symbols:
-            try:
-                cov_resp = await http.get("/api/data/coverage")
-                cov_resp.raise_for_status()
-                full_cov = cov_resp.json()
+        try:
+            cov_resp = await http.get("/api/data/coverage")
+            cov_resp.raise_for_status()
+            full_cov = cov_resp.json()
+            if not full_cov.get("ready_for_signals", False):
+                warnings.append(
+                    "Market data is not current enough for trading signals."
+                )
+            if symbols:
                 # Filter the symbols array to only the requested ones.
                 sym_set = {s.strip().upper() for s in symbols.split(",") if s.strip()}
                 all_sym = full_cov.get("symbols", [])
                 filtered = [
-                    s for s in all_sym
+                    s
+                    for s in all_sym
                     if s.get("symbol", "").upper() in sym_set
                     or s.get("symbol", "").split(":", 1)[-1].upper() in sym_set
                 ]
@@ -1301,21 +1935,61 @@ async def get_data_health(
                     "filtered_to": sorted(sym_set),
                     "matched": len(filtered),
                     "not_found": sorted(
-                        sym_set - {s.get("symbol", "").split(":", 1)[-1].upper() for s in filtered}
+                        requested
+                        for requested in sym_set
+                        if not any(
+                            requested == s.get("symbol", "").upper()
+                            or requested
+                            == s.get("symbol", "").split(":", 1)[-1].upper()
+                            for s in filtered
+                        )
                     ),
                 }
-            except Exception:
-                missing.append("candle_coverage")
+            else:
+                coverage = {k: v for k, v in full_cov.items() if k != "symbols"}
+        except Exception:
+            missing.append("candle_coverage")
 
     return _wrap(
         {
             "system": health,
             "coverage": coverage,
-            "note": "status_code 200 = ok, 503 = degraded (database unavailable or stale data).",
+            "note": "System status checks database and scheduler. Use per-symbol coverage and candle freshness to assess market data.",
         },
         warnings=warnings,
         missing=missing,
     )
+
+
+@mcp.tool()
+async def study_overnight_gaps(
+    symbol: str,
+    start_day: str,
+    end_day: str,
+    friday_only: bool = False,
+    min_close_location: float = 0.0,
+) -> dict[str, Any]:
+    """Study verified stock close-to-next-open gaps; not option or trade returns.
+
+    Dates are ISO YYYY-MM-DD. min_close_location is 0 to 1 within the day's range.
+    Review sample size, observations, missing sessions and limitations in the response.
+    """
+    try:
+        async with _client() as http:
+            data = await _get(
+                http,
+                "/api/backtest/event-studies/overnight-gap",
+                symbol=symbol.upper(),
+                start_day=start_day,
+                end_day=end_day,
+                friday_only=str(friday_only).lower(),
+                min_close_location=min_close_location,
+            )
+    except Exception as exc:
+        return _wrap(
+            None, warnings=[f"Overnight study unavailable: {exc}"], missing=["study"]
+        )
+    return _wrap(data, warnings=data.get("limitations", []))
 
 
 def _run_http() -> None:
@@ -1367,6 +2041,7 @@ def _run_stdio() -> None:
 
 if __name__ == "__main__":
     import sys as _sys
+
     if "--http" in _sys.argv:
         _run_http()
     else:

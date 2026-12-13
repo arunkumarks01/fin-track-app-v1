@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ChartContractError, FinTrackFeed, parseCandles, parseSymbols } from "./charts";
 
@@ -72,6 +72,16 @@ function fakeFetch(routes: Record<string, unknown>, seen: string[] = []): typeof
 }
 
 describe("FinTrackFeed", () => {
+  it("polls the latest stored bar and stops when unsubscribed", async () => {
+    const seen: string[] = [];
+    const feed = new FinTrackFeed(fakeFetch({ "/api/data/candles": PAGE }, seen));
+    const onBar = vi.fn();
+    const stop = feed.subscribeBars({ symbol: "AAA", exchange: "NSE", interval: "5m" }, onBar);
+    await vi.waitFor(() => expect(onBar).toHaveBeenCalledTimes(1));
+    expect(onBar.mock.calls[0]?.[0].time).toBe(1763749800);
+    expect(new URL(seen[0] ?? "", "http://x").searchParams.get("count")).toBe("100");
+    stop();
+  });
   it("asks FinTrack for the interval itself, pages backwards, defaults to adjusted", async () => {
     const seen: string[] = [];
     const feed = new FinTrackFeed(fakeFetch({ "/api/data/candles": PAGE }, seen), 5000);

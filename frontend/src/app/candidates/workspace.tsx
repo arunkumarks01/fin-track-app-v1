@@ -34,6 +34,7 @@ import { UniverseScan } from "./universe-scan";
 
 const STATUS = {
   matched: ["Qualified", "text-gain"],
+  developing: ["Developing", "text-warn"],
   no_match: ["No match", "text-muted-foreground"],
   unavailable: ["Data unavailable", "text-warn"],
   disabled: ["Disabled", "text-muted-foreground"],
@@ -168,9 +169,14 @@ export function CandidateWorkspace() {
   }
 
   const result = query.data;
-  const matches = result?.evaluations.filter((item) => item.status === "matched") ?? [];
-  const checks = result?.evaluations.filter((item) => item.status !== "matched") ?? [];
-  const active = result?.evaluations.find((item) => item.id === picked) ?? matches[0];
+  const matches = result?.evaluations.filter((item) => item.lifecycle === "matched") ?? [];
+  const developing = result?.evaluations.filter((item) => item.lifecycle === "developing") ?? [];
+  const checks =
+    result?.evaluations.filter(
+      (item) => item.lifecycle !== "matched" && item.lifecycle !== "developing",
+    ) ?? [];
+  const active =
+    result?.evaluations.find((item) => item.id === picked) ?? matches[0] ?? developing[0];
   const field = "h-9 w-full rounded-md border border-border bg-background px-3 text-sm";
   const row = (item: Candidate) => (
     <li key={item.id}>
@@ -190,8 +196,10 @@ export function CandidateWorkspace() {
                 : INSTRUMENTS[selected.instrument])}
           </span>
         </span>
-        {item.status !== "matched" && (
-          <span className={`text-xs ${STATUS[item.status][1]}`}>{STATUS[item.status][0]}</span>
+        {item.lifecycle !== "matched" && (
+          <span className={`text-xs ${STATUS[item.lifecycle][1]}`}>
+            {STATUS[item.lifecycle][0]}
+          </span>
         )}
         <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       </button>
@@ -294,7 +302,7 @@ export function CandidateWorkspace() {
           >
             {/* Strategy pill row */}
             <div className="flex flex-wrap items-center gap-1.5 border-b px-3 py-2.5">
-              {matches.length === 0 && (
+              {matches.length === 0 && developing.length === 0 && (
                 <span className="text-xs text-muted-foreground">No setups qualified</span>
               )}
               {matches.map((item) => {
@@ -312,6 +320,28 @@ export function CandidateWorkspace() {
                       className={`size-1.5 rounded-full ${isActive ? "bg-gain" : "bg-muted-foreground/50"}`}
                     />
                     {item.name}
+                  </button>
+                );
+              })}
+              {developing.map((item) => {
+                const isActive = active?.id === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => inspect(item)}
+                    aria-pressed={isActive}
+                    title="Developing: most but not all conditions are met. Not a confirmed signal."
+                    className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-warn/30 transition-colors hover:bg-warn/10 aria-pressed:bg-warn/15 aria-pressed:text-warn aria-pressed:ring-warn/40"
+                  >
+                    <span
+                      aria-hidden
+                      className={`size-1.5 rounded-full ${isActive ? "bg-warn" : "bg-warn/50"}`}
+                    />
+                    {item.name}
+                    <span className="text-[10px] font-normal uppercase text-warn/80">
+                      Developing
+                    </span>
                   </button>
                 );
               })}
@@ -808,7 +838,7 @@ function CandidateDetail({
   instrument: CandidateInstrument;
   isBeginner: boolean;
 }) {
-  const [status, statusColor] = STATUS[item.status];
+  const [status, statusColor] = STATUS[item.lifecycle];
   const { conviction, contract } = item;
   return (
     <div className="space-y-5 p-4 sm:p-5">

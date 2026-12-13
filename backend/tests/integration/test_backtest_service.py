@@ -77,7 +77,9 @@ async def test_real_signals_persisted_results_api_and_failure_boundaries(
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
     ):
         assert (await client.post("/api/backtest/runs", json=payload)).status_code == 401
-        assert len((await client.get("/api/backtest/strategies")).json()["strategies"]) == 5
+        assert len((await client.get("/api/backtest/strategies")).json()["strategies"]) == len(
+            DAILY_LONG_BASELINES
+        )
         made = await client.post("/api/backtest/runs", json=payload, headers=auth)
         assert made.status_code == 201, made.text
         result = made.json()
@@ -133,9 +135,13 @@ async def test_real_signals_persisted_results_api_and_failure_boundaries(
             SYMBOL,
             START,
         )
-        refused = (await client.post("/api/backtest/runs", json=payload, headers=auth)).json()
-        assert refused["run"]["status"] == "failed"
-        assert "corporate actions" in refused["run"]["detail"]
+        # A non-dividend corporate action inside the study period never blocks the run — the
+        # as-traded price discontinuity it causes is measured, not modeled (DEC-B), so it is
+        # flagged honestly in assumptions (and surfaced on the results page) rather than
+        # refused outright.
+        flagged = (await client.post("/api/backtest/runs", json=payload, headers=auth)).json()
+        assert flagged["run"]["status"] == "completed"
+        assert "corporate action" in flagged["run"]["assumptions"]["corp_action_warning"]
         # Completed run cannot be overwritten.
         from app.backtest.engine import run_daily_long
         from app.backtest.history import verified_daily_history

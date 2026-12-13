@@ -157,6 +157,13 @@ async def test_candidates_show_real_rule_evidence_and_pin_custom_revisions(
         assert scan["symbols_evaluated"] == 2
         assert all(item["evaluations"] for item in scan["matches"])
         assert (await client.get("/api/scoring/scans")).json()["history"] == [scan]
+        retained = await client.get("/api/scoring/signals", params={"symbol": symbol})
+        assert retained.status_code == 200
+        observations = retained.json()["observations"]
+        custom = next(row for row in observations if row["strategy_id"] == "custom_close")
+        assert custom["evaluation_status"] == "matched"
+        assert custom["lifecycle_state"] == "confirmed"
+        assert custom["evidence"]["evidence"][0]["observed"] == history[-1].close
         overview = (await client.get("/api/admin/overview")).json()
         assert "scoring_swing" in overview["operable_jobs"]
         assert "scoring_intraday" in overview["operable_jobs"]

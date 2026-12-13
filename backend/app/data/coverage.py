@@ -20,7 +20,7 @@ from typing import Any
 
 from app.core.config import Settings
 from app.core.tradingdate import MARKET_TZ, trading_date_of
-from app.data.extract_daily import last_final_daily_session
+from app.data.extract_daily import last_completed_session, last_final_daily_session
 from app.data.validate import weekdays_between
 
 
@@ -64,8 +64,18 @@ class CoverageReport:
 
     def to_dict(self) -> dict[str, Any]:
         sufficient = sum(s.sufficient for s in self.symbols)
+        current = sum(s.newest is not None and s.newest >= self.as_of_session for s in self.symbols)
+        indices = [s for s in self.symbols if s.kind == "index"]
+        market_current = (
+            bool(indices)
+            and all(s.newest is not None and s.newest >= self.as_of_session for s in indices)
+            and current / len(self.symbols) * 100 >= self.thresholds["min_symbol_pct"]
+        )
         return {
             "passed": self.passed,
+            "historical_coverage_passed": self.passed,
+            "market_current": market_current,
+            "ready_for_signals": self.passed and market_current,
             "generated_at": self.generated_at.isoformat(),
             "as_of_session": self.as_of_session.isoformat(),
             "thresholds": {k: str(v) for k, v in self.thresholds.items()},
@@ -78,6 +88,7 @@ class CoverageReport:
                 if self.symbols
                 else 0.0,
                 "scorable": sum(s.scorable for s in self.symbols),
+                "current": current,
                 "stale": sum(not s.fresh for s in self.symbols),
                 "clean_bars": sum(s.clean_bars for s in self.symbols),
                 "quarantined": sum(s.quarantined for s in self.symbols),
@@ -350,3 +361,45 @@ def format_report(report: CoverageReport, limit: int = 15) -> str:
     if len(report.symbols) > limit:
         lines.append(f"  … {len(report.symbols) - limit} more")
     return "\n".join(lines)
+
+
+async def current_universe_coverage(conn: Any, settings: Settings, now: datetime) -> dict[str, Any]:
+    """How much of the active universe has current (most recently finalized session's)
+    intraday candles, per the existing per-instrument session classification
+    (`app.intraday_session_status`, `session_calendar.classify`) — no second measure.
+
+    This answers Phase 1's "measured coverage" acceptance target; it is a single session's
+    currency, not the lifetime completeness `coverage_report`/`intraday_report` already cover.
+    A symbol absent from this session may be a genuine gap or a session the exchange didn't
+    trade that symbol (e.g. suspension) — `/api/data/coverage/intraday` carries that nuance.
+    """
+    session_date = last_completed_session(now, settings.intraday_final_after_ist)
+    rows = await conn.fetch(
+        """SELECT u.symbol, u.kind, s.status, s.bars, s.expected
+           FROM app.universe u
+           LEFT JOIN app.instrument_ids i ON i.symbol = u.symbol
+           LEFT JOIN app.intraday_session_status s
+             ON s.sid = i.sid AND s.session_date = $1
+           WHERE u.active
+           ORDER BY u.kind DESC, u.symbol""",
+        session_date,
+    )
+    present = [r for r in rows if r["status"] is not None]
+    missing = [dict(symbol=r["symbol"], kind=r["kind"]) for r in rows if r["status"] is None]
+    total = len(rows)
+    pct = round(100 * len(present) / total, 2) if total else 0.0
+    return {
+        "session_date": session_date.isoformat(),
+        "universe_size": total,
+        "with_current_candles": len(present),
+        "coverage_pct": pct,
+        "by_status": {
+            status: sum(1 for r in present if r["status"] == status)
+            for status in sorted({r["status"] for r in present})
+        },
+        "missing_symbols": missing,
+        "note": (
+            "A missing symbol may be a data gap or a session NSE did not trade it "
+            "(e.g. suspension); see /api/data/coverage/intraday for history-aware detail."
+        ),
+    }

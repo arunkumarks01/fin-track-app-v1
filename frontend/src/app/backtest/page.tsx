@@ -1,8 +1,13 @@
 import type { Metadata } from "next";
-import { BacktestResults } from "./results";
+import { BacktestTabs } from "./backtest-tabs";
 
-export const metadata: Metadata = { title: "Historical studies · FinTrack" };
+export const metadata: Metadata = { title: "Backtest · FinTrack" };
 
-export default function BacktestPage() {
-  return <BacktestResults />;
+export default async function BacktestPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string }>;
+}) {
+  const { tab } = await searchParams;
+  return <BacktestTabs initialTab={tab} />;
 }

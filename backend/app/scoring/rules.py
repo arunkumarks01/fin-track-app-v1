@@ -124,6 +124,24 @@ def assess(
     }
 
 
+def scan_status(evaluation: Mapping[str, Any]) -> str:
+    """A developing setup has most of at least three explicit conditions satisfied.
+
+    Missing inputs and disabled strategies never qualify; this is a rules-based
+    early warning, not a probability or a confirmed trade.
+    """
+    status = str(evaluation.get("status", "unavailable"))
+    evidence = evaluation.get("evidence") or []
+    if status == "no_match" and len(evidence) >= 3:
+        results = [row.get("result") for row in evidence]
+        if (
+            all(result in ("pass", "fail") for result in results)
+            and results.count("pass") * 3 >= len(results) * 2
+        ):
+            return "developing"
+    return status
+
+
 def catalogue() -> tuple[Strategy, ...]:
     strategies: list[Strategy] = []
     directions: tuple[Direction, ...] = ("long", "short")

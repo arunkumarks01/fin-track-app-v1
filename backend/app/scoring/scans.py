@@ -11,25 +11,19 @@ from app.core.tradingdate import MARKET_TZ
 from app.data.candles import UnknownSymbol
 from app.scoring.regime import compute_regime
 from app.scoring.reports import candidate_report
-from app.scoring.rules import Mode
+from app.scoring.rules import Mode, scan_status
 
 
 async def scan_universe(
     pool: Any, settings: Settings, as_of: datetime, mode: Mode
 ) -> dict[str, Any]:
     local = as_of.astimezone(MARKET_TZ)
-    if mode == "intraday" and local.time() < settings.intraday_final_after_ist:
-        return {
-            "skipped": "Awaiting finalized intraday bars",
-            "stopped_reason": "Awaiting finalized intraday bars",
-        }
-
     # Mark close-scan bars as provisional (1d bars are final from next day 08:15 IST).
     # The morning scan at 09:20 uses prior-day finalized candles.
     # The close scan at 15:40 uses same-day candles that are still provisional.
     from datetime import time as _time
 
-    is_provisional = (
+    is_provisional = mode == "intraday" or (
         mode == "swing"
         and local.time() >= _time(14, 0)
         and local.time() < settings.daily_bar_final_next_day_ist
@@ -57,6 +51,7 @@ async def scan_universe(
 
     matches = []
     unavailable = []
+    observations: list[tuple[str, dict[str, Any], int | None]] = []
 
     for row in symbols:
         symbol = row["symbol"]
@@ -79,16 +74,28 @@ async def scan_universe(
             continue
 
         t = evaluated["latest_bar"]
-        if mode == "intraday" and (
-            t is None or datetime.fromtimestamp(t, MARKET_TZ).date() != local.date()
-        ):
-            unavailable.append(symbol)
-            continue
-        if evaluated["data_status"] not in ("ok", "warming_up"):
+        source_unavailable = (
+            mode == "intraday"
+            and (t is None or datetime.fromtimestamp(t, MARKET_TZ).date() != local.date())
+        ) or evaluated["data_status"] not in ("ok", "warming_up")
+        # Do not infer an invalidated signal from stale or missing source data.
+        for evaluation in evaluated["evaluations"]:
+            observation = dict(evaluation)
+            if source_unavailable:
+                observation["status"] = "unavailable"
+                observation["source_data_status"] = evaluated["data_status"]
+            else:
+                observation["status"] = scan_status(evaluation)
+            observations.append((symbol, observation, t))
+        if source_unavailable:
             unavailable.append(symbol)
             continue
 
-        qualified = [e for e in evaluated["evaluations"] if e["status"] == "matched"]
+        qualified = [
+            {**e, "status": scan_status(e)}
+            for e in evaluated["evaluations"]
+            if scan_status(e) in ("matched", "developing")
+        ]
         if qualified:
             # score already computed inside candidate_report (news=None); strip internal keys.
             public_report = {
@@ -123,7 +130,20 @@ async def scan_universe(
         "matches": matches,
     }
 
-    async with pool.acquire() as conn:
+    async with pool.acquire() as conn, conn.transaction():
+        previous_rows = await conn.fetch(
+            """SELECT DISTINCT ON (symbol, strategy_id, strategy_revision)
+                      symbol, strategy_id, strategy_revision, evaluation_status
+               FROM app.scanner_observations
+               WHERE mode=$1 AND scan_at < $2 AND evaluation_status != 'unavailable'
+               ORDER BY symbol, strategy_id, strategy_revision, scan_at DESC""",
+            mode,
+            slot,
+        )
+        previous = {
+            (row["symbol"], row["strategy_id"], row["strategy_revision"]): row["evaluation_status"]
+            for row in previous_rows
+        }
         await conn.execute(
             """INSERT INTO app.scoring_scans(mode,as_of,report)
                VALUES ($1,$2,$3::jsonb) ON CONFLICT DO NOTHING""",
@@ -131,6 +151,35 @@ async def scan_universe(
             slot,
             json.dumps(report, allow_nan=False),
         )
+        records = []
+        for symbol, evaluation, latest_bar in observations:
+            strategy_id = evaluation["id"]
+            revision = evaluation.get("revision", 1)
+            status = evaluation["status"]
+            prior = previous.get((symbol, strategy_id, revision))
+            state = signal_lifecycle(status, prior)
+            records.append(
+                (
+                    mode,
+                    slot,
+                    symbol,
+                    strategy_id,
+                    revision,
+                    status,
+                    state,
+                    latest_bar,
+                    json.dumps(evaluation, allow_nan=False),
+                )
+            )
+        if records:
+            await conn.executemany(
+                """INSERT INTO app.scanner_observations
+                   (mode, scan_at, symbol, strategy_id, strategy_revision,
+                    evaluation_status, lifecycle_state, latest_bar, evidence)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)
+                   ON CONFLICT DO NOTHING""",
+                records,
+            )
 
     return {
         "inserted": sum(len(row["evaluations"]) for row in matches),
@@ -155,3 +204,40 @@ async def scan_history(conn: Any, mode: Mode) -> list[dict[str, Any]]:
         "SELECT report FROM app.scoring_scans WHERE mode=$1 ORDER BY as_of DESC LIMIT 30", mode
     )
     return [dict(json.loads(row["report"])) for row in rows]
+
+
+def signal_lifecycle(status: str, previous_status: str | None) -> str:
+    """Describe observed transitions without treating missing evidence as invalidation."""
+    if status == "matched":
+        return "confirmed"
+    if status == "developing":
+        return "weakening" if previous_status == "matched" else "developing"
+    if status == "no_match":
+        return "invalidated" if previous_status in ("matched", "developing") else "not_matched"
+    if status == "unavailable":
+        return "unavailable"
+    return status
+
+
+async def signal_history(
+    conn: Any, mode: Mode, symbol: str | None, limit: int
+) -> list[dict[str, Any]]:
+    rows = await conn.fetch(
+        """SELECT scan_at, symbol, strategy_id, strategy_revision, evaluation_status,
+                  lifecycle_state, latest_bar, evidence
+           FROM app.scanner_observations
+           WHERE mode=$1 AND ($2::text IS NULL OR symbol=$2)
+           ORDER BY scan_at DESC, symbol, strategy_id LIMIT $3""",
+        mode,
+        symbol,
+        limit,
+    )
+    return [
+        {
+            **dict(row),
+            "evidence": json.loads(row["evidence"])
+            if isinstance(row["evidence"], str)
+            else row["evidence"],
+        }
+        for row in rows
+    ]

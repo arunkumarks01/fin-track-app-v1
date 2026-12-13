@@ -9,8 +9,9 @@ export default function ChartsPage() {
   return (
     <div className="flex w-full flex-col gap-3 p-4 sm:p-6">
       <p className="text-sm text-muted-foreground">
-        FinTrack indicators use finalized adjusted candles from the server. Chart studies and
-        drawings are for visual exploration.
+        FinTrack indicators use adjusted candles from the server. Intraday readings include
+        completed bars from the current session when available. Chart studies and drawings are for
+        visual exploration.
       </p>
       <ChartWorkspace />
     </div>

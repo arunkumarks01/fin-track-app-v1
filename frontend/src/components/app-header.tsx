@@ -26,7 +26,7 @@ function KiteBadge() {
   } as const;
   const text = q.isPending ? "Kite …" : q.error ? "Kite ? unknown" : STATE[q.data.status];
   return (
-    <Link href="/admin" title="Kite session — log in from Admin">
+    <Link href="/settings" title="Kite session — log in from Settings">
       <Badge
         variant="outline"
         className={ok ? "border-gain/50 text-gain" : q.isPending ? "" : "border-warn/50 text-warn"}
@@ -54,7 +54,9 @@ function ModeToggle() {
           : "border-border text-muted-foreground hover:text-foreground"
       }`}
     >
-      <span className={`size-1.5 rounded-full ${mode === "beginner" ? "bg-primary" : "bg-muted-foreground/50"}`} />
+      <span
+        className={`size-1.5 rounded-full ${mode === "beginner" ? "bg-primary" : "bg-muted-foreground/50"}`}
+      />
       {mode === "beginner" ? "Beginner" : "Pro"}
     </button>
   );
@@ -65,8 +67,10 @@ export function AppHeader() {
     <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-3 border-b bg-background/90 px-4 backdrop-blur sm:px-6">
       <SidebarTrigger aria-label="Show or hide the menu" />
       <Separator orientation="vertical" className="h-5" />
-      <StockSearch />
-      <div className="ml-auto flex items-center gap-2">
+      <div className="min-w-0 flex-1">
+        <StockSearch />
+      </div>
+      <div className="ml-auto flex min-w-0 items-center gap-1 overflow-x-auto sm:gap-2">
         <KiteBadge />
         <ModeToggle />
         <Badge

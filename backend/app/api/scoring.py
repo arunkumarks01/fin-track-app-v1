@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, time
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 
 from app.api.analytics import _as_of
+from app.core.tradingdate import MARKET_TZ
 from app.data.candles import CandleRequestError, UnknownSymbol
+from app.data.extract_daily import last_completed_session, last_final_daily_session
+from app.scoring import btst as btst_module
 from app.scoring.explainer import Explainer
+from app.scoring.market_brief import market_brief
 from app.scoring.news_research import NewsResearch, stored_news
 from app.scoring.reports import candidate_report, save_strategy, serialize_strategy, strategy_rows
 from app.scoring.rules import BUILT_INS, Instrument, Mode, Strategy
-from app.scoring.scans import scan_history, scan_universe
+from app.scoring.scans import scan_history, scan_universe, signal_history
 
 router = APIRouter(prefix="/api/scoring")
 Symbol = Annotated[str, Query(pattern=r"^[A-Za-z]+:[A-Za-z0-9 .&_-]{1,64}$")]
@@ -254,11 +258,56 @@ async def research_news(request: Request, symbol: Symbol) -> dict[str, Any]:
 async def scans_history(request: Request, mode: Mode = "swing") -> dict[str, Any]:
     async with request.app.state.pool.acquire() as conn:
         history = await scan_history(conn, mode)
+    now = request.app.state.clock.now()
+    settings = request.app.state.settings
+    expected = (
+        last_final_daily_session(now, settings.daily_bar_final_next_day_ist)
+        if mode == "swing"
+        else last_completed_session(now, settings.intraday_final_after_ist)
+    )
+    latest = history[0] if history else None
+    matches = latest.get("matches", []) if latest else []
+    local_now = now.astimezone(MARKET_TZ)
+    if (
+        mode == "intraday"
+        and local_now.weekday() < 5
+        and time(9, 15) <= local_now.time() < time(15, 30)
+    ):
+        expected = local_now.date()
+    latest_current = bool(latest and latest.get("symbols_evaluated", 0)) and all(
+        (bar := item.get("latest_bar")) is not None
+        and datetime.fromtimestamp(bar, MARKET_TZ).date() >= expected
+        for item in matches
+    )
+    if mode == "intraday" and latest:
+        scan_age = (now - datetime.fromisoformat(latest["as_of"])).total_seconds()
+        latest_current = (
+            latest_current
+            and datetime.fromisoformat(latest["as_of"]).astimezone(MARKET_TZ).date()
+            == now.astimezone(MARKET_TZ).date()
+            and (not (time(9, 15) <= local_now.time() < time(15, 30)) or 0 <= scan_age <= 900)
+        )
     return {
         "enabled": request.app.state.settings.scoring_scan_enabled,
-        "latest": history[0] if history else None,
+        "latest": latest,
+        "latest_current": latest_current,
+        "expected_source_session": expected.isoformat(),
         "history": history,
     }
+
+
+@router.get("/market-brief")
+async def get_market_brief(request: Request) -> dict[str, Any]:
+    """Shared Market Command Centre assessment for the dashboard, API and MCP."""
+    scans = await scans_history(request, mode="swing")
+    async with request.app.state.pool.acquire() as conn:
+        return await market_brief(
+            conn,
+            scans,
+            getattr(request.app.state, "analysis_kite", None),
+            request.app.state.clock,
+            request.app.state.settings,
+        )
 
 
 @router.post("/scan", status_code=202)
@@ -268,3 +317,37 @@ async def trigger_scan(request: Request, mode: Mode = "swing") -> dict[str, Any]
     as_of = _as_of(request, None)
     result = await scan_universe(request.app.state.pool, settings, as_of, mode)
     return result
+
+
+@router.get("/signals")
+async def scanner_signals(
+    request: Request,
+    mode: Mode = "swing",
+    symbol: Symbol | None = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+) -> dict[str, Any]:
+    """Return saved strategy evaluations, including non-matches and their evidence."""
+    async with request.app.state.pool.acquire() as conn:
+        rows = await signal_history(conn, mode, symbol.upper() if symbol else None, limit)
+    return {"mode": mode, "observations": rows, "limit": limit}
+
+
+@router.get("/btst")
+async def btst_history(
+    request: Request, limit: Annotated[int, Query(ge=1, le=90)] = 30
+) -> dict[str, Any]:
+    """Recent BTST scan days and their candidates, including explicit no-trade days."""
+    async with request.app.state.pool.acquire() as conn:
+        history = await btst_module.scan_history(conn, limit)
+    return {
+        "enabled": request.app.state.settings.btst_scan_enabled,
+        "history": history,
+    }
+
+
+@router.post("/btst/scan", status_code=202)
+async def trigger_btst_scan(request: Request) -> dict[str, Any]:
+    """On-demand BTST scan for the current session. Auth-protected (mutating)."""
+    settings = request.app.state.settings
+    as_of = _as_of(request, None)
+    return await btst_module.scan(request.app.state.pool, settings, as_of)

@@ -2,7 +2,8 @@
 
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ChartNoAxesCombined, Minus, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import Link from "next/link";
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import {
   Bar,
   BarChart,
@@ -22,6 +23,7 @@ import {
   basisPoints,
   fetchOptions,
   retryAnalytics,
+  type LiquidityAssessment,
   type OptionContract,
   type OptionExpiry,
   type PricingInputs,
@@ -71,8 +73,12 @@ function Metric({ label, value, note }: { label: string; value: ReactNode; note?
 
 type Tab = "chain" | "builder";
 
+/** A leg prefilled from a live chain quote, carried from the Chain tab into the builder. */
+export type PendingLeg = { leg: LegDraft; note: string };
+
 export function OptionsWorkspace() {
   const [tab, setTab] = useState<Tab>("chain");
+  const [pendingLeg, setPendingLeg] = useState<PendingLeg | null>(null);
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -91,14 +97,26 @@ export function OptionsWorkspace() {
           </button>
         ))}
       </nav>
-      {tab === "chain" ? <ChainTab /> : <StrategyBuilderTab />}
+      {tab === "chain" ? (
+        <ChainTab
+          onUseInBuilder={(pending) => {
+            setPendingLeg(pending);
+            setTab("builder");
+          }}
+        />
+      ) : (
+        <StrategyBuilderTab
+          pendingLeg={pendingLeg}
+          onConsumePendingLeg={() => setPendingLeg(null)}
+        />
+      )}
     </div>
   );
 }
 
 // ─── Chain analytics tab (unchanged logic) ────────────────────────────────────
 
-function ChainTab() {
+function ChainTab({ onUseInBuilder }: { onUseInBuilder: (pending: PendingLeg) => void }) {
   const listId = useId();
   const [symbolInput, setSymbolInput] = useState("NIFTY");
   const [rate, setRate] = useState("");
@@ -221,7 +239,7 @@ function ChainTab() {
           </p>
         </div>
       ) : (
-        <Snapshot key={selection.symbol} report={report.data} />
+        <Snapshot key={selection.symbol} report={report.data} onUseInBuilder={onUseInBuilder} />
       )}
     </div>
   );
@@ -229,8 +247,67 @@ function ChainTab() {
 
 type SnapshotReport = Exclude<Awaited<ReturnType<typeof fetchOptions>>, { status: "no_snapshot" }>;
 
-function Snapshot({ report }: { report: SnapshotReport }) {
+/** A contract plus the chain context needed to compare it or hand it to the builder. */
+type ComparedContract = {
+  id: string;
+  underlying: string;
+  snapshotAt: string;
+  stale: boolean;
+  expiryDate: string;
+  row: OptionContract;
+};
+
+function compareId(expiryDate: string, row: OptionContract): string {
+  return `${expiryDate}-${row.strike}-${row.type}`;
+}
+
+function contractToLeg(c: ComparedContract): PendingLeg {
+  const premium = c.row.midpointTwice === null ? "" : (c.row.midpointTwice / 200).toFixed(2);
+  const leg: LegDraft = {
+    option_type: c.row.type === "CE" ? "call" : "put",
+    side: "buy",
+    strike: (c.row.strike / 100).toString(),
+    premium,
+    quantity: "1",
+    lot_size: "1",
+  };
+  const asOf = formatIstDateTime(c.snapshotAt);
+  const note = premium
+    ? `${c.underlying} ${formatPrice(c.row.strike)} ${leg.option_type} — live mid as of ${asOf}` +
+      (c.stale ? " (stale snapshot)" : "") +
+      ". Confirm lot size and side before computing."
+    : `${c.underlying} ${formatPrice(c.row.strike)} ${leg.option_type} — no live quote as of ${asOf}; enter premium manually.`;
+  return { leg, note };
+}
+
+function Snapshot({
+  report,
+  onUseInBuilder,
+}: {
+  report: SnapshotReport;
+  onUseInBuilder: (pending: PendingLeg) => void;
+}) {
   const [expiryDate, setExpiry] = useState("");
+  const [compared, setCompared] = useState<Map<string, ComparedContract>>(new Map());
+  const toggleCompare = (expiryDate: string, row: OptionContract) => {
+    const id = compareId(expiryDate, row);
+    setCompared((prev) => {
+      const next = new Map(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else if (next.size < 4) {
+        next.set(id, {
+          id,
+          underlying: report.underlying,
+          snapshotAt: report.asOf,
+          stale: report.stale,
+          expiryDate,
+          row,
+        });
+      }
+      return next;
+    });
+  };
   const current =
     report.expiries.find((expiry) => expiry.date === expiryDate) ?? report.expiries[0];
   let rankNote = `${formatInt(report.rank.observations)} comparable sessions`;
@@ -260,6 +337,14 @@ function Snapshot({ report }: { report: SnapshotReport }) {
                 Stale snapshot
               </Badge>
             )}
+            {!INDICES.includes(report.underlying) && (
+              <Link
+                href={`/positions?tab=paper&symbol=${encodeURIComponent(`NSE:${report.underlying}`)}`}
+                className="text-sm text-primary underline-offset-2 hover:underline"
+              >
+                Open {report.underlying} in Paper trading
+              </Link>
+            )}
           </div>
         </div>
         <dl className="grid grid-cols-2 gap-px border-t bg-border lg:grid-cols-4">
@@ -278,8 +363,15 @@ function Snapshot({ report }: { report: SnapshotReport }) {
             Dividend yield {report.dividendBps === null ? "—" : pct(report.dividendBps / 100)}
           </span>
           {report.previousAsOf && (
-            <span>OI compared with {formatIstDateTime(report.previousAsOf)}</span>
+            <span>Daily OI compared with {formatIstDateTime(report.previousAsOf)}</span>
           )}
+          <span>
+            Intraday OI compared with{" "}
+            {report.intradayPreviousAsOf
+              ? formatIstDateTime(report.intradayPreviousAsOf)
+              : "no earlier snapshot"}
+            {report.intradayComparisonStale ? " · comparison delayed" : ""}
+          </span>
         </div>
       </section>
       {current ? (
@@ -327,10 +419,27 @@ function Snapshot({ report }: { report: SnapshotReport }) {
             </p>
           )}
           <OpenInterest expiry={current} />
-          <ChainTable expiry={current} />
+          <ChainTable
+            expiry={current}
+            compared={compared}
+            onToggleCompare={(row) => toggleCompare(current.date, row)}
+          />
         </section>
       ) : (
         <p className="text-sm text-muted-foreground">This snapshot has no stored contracts.</p>
+      )}
+      {compared.size > 0 && (
+        <ComparisonTray
+          items={[...compared.values()]}
+          onRemove={(id) =>
+            setCompared((prev) => {
+              const next = new Map(prev);
+              next.delete(id);
+              return next;
+            })
+          }
+          onUseInBuilder={(c) => onUseInBuilder(contractToLeg(c))}
+        />
       )}
     </div>
   );
@@ -367,10 +476,22 @@ function OpenInterest({ expiry }: { expiry: OptionExpiry }) {
       >
         <BarChart data={data} accessibilityLayer>
           <CartesianGrid vertical={false} />
-          <XAxis dataKey="strike" tickFormatter={formatPrice} minTickGap={34} tickLine={false} />
+          <XAxis
+            dataKey="strike"
+            tickFormatter={(v) => (Number.isInteger(v) ? formatPrice(v) : "")}
+            minTickGap={34}
+            tickLine={false}
+          />
           <YAxis tickFormatter={formatInt} width={82} tickLine={false} />
           <ChartTooltip
-            content={<ChartTooltipContent labelFormatter={(v) => formatPrice(Number(v))} />}
+            content={
+              <ChartTooltipContent
+                labelFormatter={(v) => {
+                  const n = Number(v);
+                  return Number.isInteger(n) ? formatPrice(n) : "";
+                }}
+              />
+            }
           />
           <Bar
             dataKey="CE"
@@ -398,12 +519,53 @@ const REASON: Record<string, string> = {
   premium_outside_model_bounds: "Premium outside model bounds",
 };
 
-function ContractRow({ row }: { row: OptionContract }) {
+const LIQUIDITY_LABEL: Record<LiquidityAssessment, string> = {
+  good: "Good",
+  adequate: "Adequate",
+  thin: "Thin",
+  unavailable: "Unavailable",
+};
+const LIQUIDITY_COLOR: Record<LiquidityAssessment, string> = {
+  good: "text-gain",
+  adequate: "text-foreground",
+  thin: "text-warn",
+  unavailable: "text-muted-foreground",
+};
+
+function LiquidityBadge({ liquidity }: { liquidity: OptionContract["liquidity"] }) {
+  const title =
+    liquidity.spreadBps === null
+      ? "Spread unavailable"
+      : `Spread ${formatDecimal(liquidity.spreadBps, 1)} bps · OI ${item(liquidity.oi, formatInt)} · Volume ${item(liquidity.volume, formatInt)}`;
+  return (
+    <span className={`text-xs font-medium ${LIQUIDITY_COLOR[liquidity.assessment]}`} title={title}>
+      {LIQUIDITY_LABEL[liquidity.assessment]}
+    </span>
+  );
+}
+
+function ContractRow({
+  row,
+  compared,
+  onToggleCompare,
+}: {
+  row: OptionContract;
+  compared: boolean;
+  onToggleCompare: () => void;
+}) {
   const g = row.greeks;
   const change = row.oiChange;
   const pattern = row.pattern?.replaceAll("_", " ").replace(" oi ", " OI ");
   return (
-    <tr className="border-t hover:bg-muted/30">
+    <tr className={`border-t hover:bg-muted/30 ${compared ? "bg-primary/5" : ""}`}>
+      <td className="p-2 text-left">
+        <input
+          type="checkbox"
+          checked={compared}
+          onChange={onToggleCompare}
+          aria-label={`Compare ${formatPrice(row.strike)} ${row.type === "CE" ? "call" : "put"}`}
+        />
+      </td>
       <th scope="row" className="p-2 text-left font-medium tabular-nums">
         {formatPrice(row.strike)}
       </th>
@@ -422,7 +584,11 @@ function ContractRow({ row }: { row: OptionContract }) {
         {change && change > 0 ? "+" : ""}
         {item(change, formatInt)}
       </td>
+      <td className="p-2">{item(row.intradayOiChange, formatInt)}</td>
       <td className="p-2">{item(row.volume, formatInt)}</td>
+      <td className="p-2">
+        <LiquidityBadge liquidity={row.liquidity} />
+      </td>
       <td className="p-2">{item(row.iv, pct)}</td>
       <td className="p-2">{item(g?.delta ?? null, (v) => formatDecimal(v, 4))}</td>
       <td className="p-2">{item(g?.gamma ?? null, (v) => formatDecimal(v * 100, 6))}</td>
@@ -436,7 +602,15 @@ function ContractRow({ row }: { row: OptionContract }) {
   );
 }
 
-function ChainTable({ expiry }: { expiry: OptionExpiry }) {
+function ChainTable({
+  expiry,
+  compared,
+  onToggleCompare,
+}: {
+  expiry: OptionExpiry;
+  compared: Map<string, ComparedContract>;
+  onToggleCompare: (row: OptionContract) => void;
+}) {
   if (expiry.contracts.length === 0)
     return <p className="px-4 py-3 text-sm text-muted-foreground">No contracts for this expiry.</p>;
   return (
@@ -444,7 +618,7 @@ function ChainTable({ expiry }: { expiry: OptionExpiry }) {
       <div className="flex items-baseline justify-between gap-2 px-3 py-2 sm:px-4">
         <h3 className="text-sm font-medium">Captured contracts</h3>
         <p className="text-xs text-muted-foreground">
-          {formatInt(expiry.contracts.length)} contracts
+          {formatInt(expiry.contracts.length)} contracts · select up to 4 to compare
         </p>
       </div>
       <div
@@ -457,6 +631,9 @@ function ChainTable({ expiry }: { expiry: OptionExpiry }) {
           <thead className="bg-muted/60 text-muted-foreground">
             <tr>
               <th scope="col" className="p-2 text-left font-medium">
+                Compare
+              </th>
+              <th scope="col" className="p-2 text-left font-medium">
                 Strike
               </th>
               <th scope="col" className="p-2 text-left font-medium">
@@ -465,8 +642,10 @@ function ChainTable({ expiry }: { expiry: OptionExpiry }) {
               {[
                 "Mid",
                 "OI",
-                "Δ OI",
+                "Δ OI daily",
+                "Δ OI intraday",
                 "Volume",
+                "Liquidity",
                 "IV",
                 "Delta",
                 "Gamma / ₹",
@@ -484,13 +663,100 @@ function ChainTable({ expiry }: { expiry: OptionExpiry }) {
             </tr>
           </thead>
           <tbody>
-            {expiry.contracts.map((row) => (
-              <ContractRow key={`${row.strike}-${row.type}`} row={row} />
-            ))}
+            {expiry.contracts.map((row) => {
+              const id = compareId(expiry.date, row);
+              return (
+                <ContractRow
+                  key={id}
+                  row={row}
+                  compared={compared.has(id)}
+                  onToggleCompare={() => onToggleCompare(row)}
+                />
+              );
+            })}
           </tbody>
         </table>
       </div>
     </div>
+  );
+}
+
+function ComparisonTray({
+  items,
+  onRemove,
+  onUseInBuilder,
+}: {
+  items: ComparedContract[];
+  onRemove: (id: string) => void;
+  onUseInBuilder: (item: ComparedContract) => void;
+}) {
+  return (
+    <section aria-label="Contract comparison" className="rounded-xl border bg-card p-3 sm:p-4">
+      <div className="mb-3 flex items-baseline justify-between gap-2">
+        <h2 className="text-sm font-semibold">Compare contracts</h2>
+        <p className="text-xs text-muted-foreground">
+          Live quotes as captured — freshness noted per contract.
+        </p>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {items.map((c) => {
+          const g = c.row.greeks;
+          return (
+            <div key={c.id} className="rounded-lg border p-3 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-sm font-medium">
+                    {formatPrice(c.row.strike)} {c.row.type === "CE" ? "Call" : "Put"}
+                  </p>
+                  <p className="text-muted-foreground">{c.expiryDate}</p>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-6"
+                  onClick={() => onRemove(c.id)}
+                >
+                  <Trash2 size={14} aria-hidden />
+                  <span className="sr-only">Remove from comparison</span>
+                </Button>
+              </div>
+              <dl className="mt-2 grid grid-cols-2 gap-y-1">
+                <dt className="text-muted-foreground">Mid</dt>
+                <dd className="text-right tabular-nums">
+                  {item(c.row.midpointTwice, (v) => formatDecimal(v / 200, 2))}
+                </dd>
+                <dt className="text-muted-foreground">IV</dt>
+                <dd className="text-right tabular-nums">{item(c.row.iv, pct)}</dd>
+                <dt className="text-muted-foreground">Delta</dt>
+                <dd className="text-right tabular-nums">
+                  {item(g?.delta ?? null, (v) => formatDecimal(v, 4))}
+                </dd>
+                <dt className="text-muted-foreground">Theta ₹/day</dt>
+                <dd className="text-right tabular-nums">
+                  {item(g?.theta ?? null, (v) => formatDecimal(v / 100, 4))}
+                </dd>
+                <dt className="text-muted-foreground">Liquidity</dt>
+                <dd className="text-right">
+                  <LiquidityBadge liquidity={c.row.liquidity} />
+                </dd>
+              </dl>
+              <p className="mt-2 text-muted-foreground">
+                As of {formatIstDateTime(c.snapshotAt)}
+                {c.stale ? " · stale snapshot" : ""}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-2 w-full"
+                onClick={() => onUseInBuilder(c)}
+              >
+                Use in strategy builder
+              </Button>
+            </div>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
@@ -546,7 +812,13 @@ const OUTLOOK_COLOR: Record<string, string> = {
   volatile: "text-warn",
 };
 
-function StrategyBuilderTab() {
+function StrategyBuilderTab({
+  pendingLeg,
+  onConsumePendingLeg,
+}: {
+  pendingLeg: PendingLeg | null;
+  onConsumePendingLeg: () => void;
+}) {
   const catalogQuery = useQuery({
     queryKey: ["options-strategy-catalog"],
     queryFn: fetchStrategyCatalog,
@@ -556,11 +828,26 @@ function StrategyBuilderTab() {
   const [legs, setLegs] = useState<LegDraft[]>([emptyLeg()]);
   const [spotInput, setSpotInput] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
+  const [liveLegNote, setLiveLegNote] = useState<string | null>(null);
 
   const payoffMutation = useMutation({
     mutationFn: ({ legs, spot_paisa }: { legs: LegInput[]; spot_paisa: number | null }) =>
       computePayoff(legs, spot_paisa),
   });
+
+  // A contract sent from the Chain tab arrives here as a prefilled leg, appended once.
+  useEffect(() => {
+    if (!pendingLeg) return;
+    setLegs((prev) => {
+      const onlyEmpty = prev.length === 1 && prev[0]?.strike === "" && prev[0]?.premium === "";
+      return onlyEmpty ? [pendingLeg.leg] : [...prev, pendingLeg.leg];
+    });
+    setLiveLegNote(pendingLeg.note);
+    payoffMutation.reset();
+    onConsumePendingLeg();
+    // onConsumePendingLeg and payoffMutation are stable enough for this one-shot intake.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingLeg]);
 
   const addLeg = () => {
     if (legs.length < 8) setLegs((prev) => [...prev, emptyLeg()]);
@@ -692,6 +979,11 @@ function StrategyBuilderTab() {
       {/* Leg builder form */}
       <form onSubmit={handleSubmit} className="rounded-xl border bg-card p-3 sm:p-4">
         <h2 className="mb-3 text-sm font-semibold">Legs</h2>
+        {liveLegNote && (
+          <p className="mb-3 rounded-lg border border-primary/30 bg-primary/5 p-2 text-xs text-muted-foreground">
+            {liveLegNote}
+          </p>
+        )}
         <div className="flex flex-col gap-2">
           {legs.map((leg, idx) => (
             <LegRow

@@ -65,7 +65,7 @@ export function IngestPanel() {
     <div className="flex flex-col gap-4 text-sm">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <span>
-          {job.name === "intraday_ingest" ? "1-minute backfill" : "Daily ingestion"}{" "}
+          {job.name === "intraday_ingest" ? "1-minute backfill" : job.name.replaceAll("_", " ")}{" "}
           <span className={style.className}>{style.label}</span>
         </span>
         {job.startedAt && (
@@ -127,8 +127,28 @@ export function IngestPanel() {
 
       <div className="rounded border border-border p-3">
         <p className={cov.passed ? "text-gain" : "text-warn"}>
-          {cov.passed ? "▲ Coverage gate: PASS" : "▼ Coverage gate: not passed"}
+          {cov.passed
+            ? "▲ Historical daily coverage: passed"
+            : "▼ Historical daily coverage: not passed"}
           <span className="text-muted-foreground"> · as of session {cov.asOfSession}</span>
+        </p>
+        <p className="mt-1">
+          Daily data current:{" "}
+          {cov.marketCurrent === null ? "unknown" : cov.marketCurrent ? "yes" : "no"}
+          {cov.current !== null &&
+            ` · ${formatInt(cov.current)} / ${formatInt(cov.symbols)} symbols current`}
+        </p>
+        <p
+          className={
+            cov.readyForSignals === false ? "mt-1 text-warn" : "mt-1 text-muted-foreground"
+          }
+        >
+          {cov.readyForSignals === null
+            ? "Daily signal readiness is unknown."
+            : cov.readyForSignals
+              ? "Daily data meets the coverage and currentness checks for signals."
+              : "Daily signals may be withheld until coverage and currentness checks pass."}{" "}
+          Intraday and live quote readiness are checked separately.
         </p>
         {!cov.passed && cov.failures.length > 0 && (
           <ul className="mt-1 list-disc pl-5 text-muted-foreground">

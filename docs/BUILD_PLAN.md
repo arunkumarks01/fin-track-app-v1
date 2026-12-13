@@ -1,5 +1,9 @@
 # FinTrack v2 — Build Plan (full scope, sequenced)
 
+> **Active upgrade plan:** [Accelerated three-phase upgrade](UPGRADE_PLAN.md) supersedes the
+> phase sequencing below. The original plan remains as historical implementation context;
+> its scope and applicable engineering safeguards remain in force.
+
 > Created 2026-11-19. The complete scope (SCOPE.md), ordered by dependency. Everything is in
 > scope; this is the order of construction, not a scope cut. Each phase has an exit gate that
 > must be green before the next starts — that discipline is what prevents a fixing spree.

@@ -12,6 +12,7 @@ from typing import Any, cast
 from app.analytics.options import Contract, OptionType, constant_tenor_iv, expiry_analytics, iv_rank
 from app.core.config import Settings
 from app.core.tradingdate import MARKET_TZ, canonical_daily_ts, trading_date_of
+from app.data.extract_daily import last_completed_session
 from app.data.index_valuation import dividend_yield_as_of
 
 # NSE closing-auction timetable in DEC-1D-TICKS and the two session regimes in CLAUDE.md.
@@ -36,6 +37,21 @@ def _rates(rate_bps: int | None, dividend_bps: int | None) -> tuple[float, float
     if rate_bps is None or dividend_bps is None:
         return None
     return rate_bps / 10000, dividend_bps / 10000
+
+
+def _snapshot_stale(at: datetime, as_of: datetime, settings: Settings) -> bool:
+    """A same-session snapshot can still be too old; a snapshot from the most recently
+    completed session is not stale merely because the market is now closed (after hours,
+    weekend, holiday) — no fresher one could exist until the next session opens.
+    """
+    expected_session = last_completed_session(as_of, settings.chain_start)
+    snapshot_session = trading_date_of(at, MARKET_TZ)
+    if snapshot_session < expected_session:
+        return True
+    if trading_date_of(as_of, MARKET_TZ) != expected_session:
+        return False
+    age = (as_of - at).total_seconds()
+    return age > settings.analytics_option_snapshot_max_age_seconds
 
 
 async def _resolve_dividend(
@@ -256,6 +272,7 @@ async def option_report(
     previous_days = canonical_daily_ts(trading_date_of(at, MARKET_TZ), MARKET_TZ)
     lower = at - timedelta(days=settings.analytics_iv_history_calendar_days)
     earlier_at, previous = await _previous_session(conn, underlying, lower, previous_days)
+    intraday_at, intraday_previous = await _previous_session(conn, underlying, previous_days, at)
     # Dividend yield is resolved per underlying from NSE's published figure, as of the
     # snapshot's own trading date — never a global default, since the yield ranges from
     # ~0.5% to ~3.5% across indices. An explicit dividend_bps from the caller still wins.
@@ -275,6 +292,14 @@ async def option_report(
         settings.analytics_option_vol_ceiling,
         complete,
     )
+    for report in reports:
+        expiry = date.fromisoformat(report["expiry"])
+        for row in report["contracts"]:
+            previous_contract = intraday_previous.get((expiry, row["strike_paisa"], row["type"]))
+            prior_oi = previous_contract.oi if previous_contract else None
+            row["intraday_oi_change"] = (
+                row["oi"] - prior_oi if row["oi"] is not None and prior_oi is not None else None
+            )
     current = _tenor(reports, settings.analytics_iv_tenor_days)
     history = (
         await _tenor_history(
@@ -296,7 +321,7 @@ async def option_report(
         "as_of": as_of.isoformat(),
         "snapshot_at": at.isoformat(),
         "snapshot_age_seconds": age,
-        "stale": age > settings.analytics_option_snapshot_max_age_seconds,
+        "stale": _snapshot_stale(at, as_of, settings),
         "status": meta["status"] if complete or meta["status"] != "ok" else "partial",
         "coverage": "captured_strikes_only",
         "oi_basis": "as_reported_by_kite",
@@ -325,6 +350,12 @@ async def option_report(
             "model_runs": rates is not None,
         },
         "oi_comparison_snapshot_at": earlier_at.isoformat() if earlier_at else None,
+        "intraday_oi_comparison_snapshot_at": intraday_at.isoformat() if intraday_at else None,
+        "intraday_oi_comparison_stale": (
+            (at - intraday_at).total_seconds() > settings.analytics_option_snapshot_max_age_seconds
+            if intraday_at
+            else None
+        ),
         "iv_rank": {
             "tenor_days": settings.analytics_iv_tenor_days,
             "current_iv_pct": current * 100 if current is not None else None,

@@ -96,6 +96,9 @@ export function parseJobs(body: unknown): IngestJob {
 
 export type Coverage = {
   passed: boolean;
+  marketCurrent: boolean | null;
+  readyForSignals: boolean | null;
+  current: number | null;
   asOfSession: string;
   failures: string[];
   symbols: number;
@@ -117,6 +120,9 @@ export function parseCoverage(body: unknown): Coverage {
   ).length;
   return {
     passed: body.passed,
+    marketCurrent: typeof body.market_current === "boolean" ? body.market_current : null,
+    readyForSignals: typeof body.ready_for_signals === "boolean" ? body.ready_for_signals : null,
+    current: typeof s.current === "number" && Number.isFinite(s.current) ? s.current : null,
     asOfSession: str(body.as_of_session, "as_of_session"),
     failures: body.failures.map((f) => str(f, "failure")),
     symbols: num(s.symbols, "symbols"),

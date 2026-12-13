@@ -111,11 +111,19 @@ async def run_study(
             expected_study = {t for t in benchmark if t >= study_start_ts}
             actual_study = {b.t for b in study}
             missing_study = expected_study - actual_study
-            # allow minor bhavcopy gaps; > 5 likely means wrong symbol or no listing
-            _MAX_MISSING = 5
-            if len(missing_study) > _MAX_MISSING:
+            # Tolerance scales with the study's own length: a fixed absolute count would be
+            # meaningless for a short study (a single missing day could be most of it) and
+            # would silently misalign entries/exits onto the wrong calendar day. The absolute
+            # ceiling then catches a wrong/delisted symbol on a long study, where missing
+            # sessions scale with history length, not window size.
+            max_missing = min(
+                settings.backtest_study_gap_tolerance_max,
+                int(len(expected_study) * settings.backtest_study_gap_tolerance_pct / 100),
+            )
+            if len(missing_study) > max_missing:
                 raise ValueError(
-                    f"{len(missing_study)} NIFTY session(s) missing from stock in study period"
+                    f"{len(missing_study)} NIFTY session(s) missing from stock in study "
+                    "period — date alignment between stock and benchmark cannot be trusted"
                 )
             # Re-filter bars to only NIFTY sessions (gaps produce no trade for that day)
             if missing_study:

@@ -1,8 +1,4 @@
-import { HealthPanel } from "./health-panel";
-import { IngestPanel } from "./ingest-panel";
-import { DayBrief } from "./day-brief";
-import { MarketOverview } from "./market-overview";
-import { ParticipantsCard } from "./participants-card";
+import { DashboardTabs } from "./dashboard-tabs";
 
 export default function Home() {
   return (
@@ -14,25 +10,7 @@ export default function Home() {
           verified.
         </p>
       </div>
-      <DayBrief />
-      <MarketOverview />
-      <ParticipantsCard />
-      <div className="grid gap-4 lg:grid-cols-2">
-        <section
-          aria-label="Backend health"
-          className="rounded-xl border bg-card p-4 text-card-foreground shadow-xs"
-        >
-          <h2 className="mb-3 text-base font-medium">System</h2>
-          <HealthPanel />
-        </section>
-        <section
-          aria-label="Data foundation"
-          className="rounded-xl border bg-card p-4 text-card-foreground shadow-xs"
-        >
-          <h2 className="mb-3 text-base font-medium">Data foundation</h2>
-          <IngestPanel />
-        </section>
-      </div>
+      <DashboardTabs />
     </div>
   );
 }

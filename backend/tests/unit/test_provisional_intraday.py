@@ -14,13 +14,34 @@ import pytest
 
 from app.analytics.chain import _continuous_bps, _rates, _resolve_dividend
 from app.analytics.indicators import Bar
-from app.analytics.technical import Calendar, _last_closed_bar_boundary, segmented_bars
+from app.analytics.technical import (
+    Calendar,
+    _last_closed_bar_boundary,
+    _live_candle_stale,
+    segmented_bars,
+)
 from app.core.tradingdate import MARKET_TZ
 from tests.conftest import build_settings
 
 
 def _ist(hour: int, minute: int, second: int = 0) -> datetime:
     return datetime(2026, 12, 3, hour, minute, second, tzinfo=MARKET_TZ)
+
+
+def test_live_freshness_rejects_old_same_day_candles() -> None:
+    now = _ist(14, 0)
+    settings = build_settings()
+    assert _live_candle_stale(int(_ist(13, 55).timestamp()), now, 5, settings)[0] is False
+    assert _live_candle_stale(int(_ist(13, 30).timestamp()), now, 5, settings)[0] is True
+    assert _live_candle_stale(None, now, 5, settings)[0] is True
+
+
+def test_fifteen_minute_candle_gets_time_to_close_and_arrive() -> None:
+    stale, _, max_age = _live_candle_stale(
+        int(_ist(13, 40).timestamp()), _ist(14, 0), 15, build_settings()
+    )
+    assert not stale
+    assert max_age >= 20 * 60
 
 
 # --- invariant 1: the forming bar is never readable ---------------------------------
@@ -39,13 +60,10 @@ def test_boundary_never_includes_the_forming_bar(minutes: int, second: int, offs
     anchor = _last_closed_bar_boundary(now, minutes)
     local = now.astimezone(MARKET_TZ)
 
-    # The start of the bar that `now` falls inside.
-    forming_start = local.replace(second=0, microsecond=0) - timedelta(
-        minutes=local.minute % minutes if minutes > 1 else 0
-    )
-    assert anchor <= forming_start, f"{anchor} would expose the bar forming at {forming_start}"
-    # And the anchor is never in the future.
-    assert anchor <= local
+    # Every whole-minute bar included by the strict bound has fully elapsed, whatever
+    # the exchange's session-open offset (including special trading sessions).
+    newest_included = (anchor - timedelta(microseconds=1)).replace(second=0, microsecond=0)
+    assert newest_included + timedelta(minutes=minutes) <= local
 
 
 @pytest.mark.parametrize("minutes", [1, 5, 15])
@@ -57,13 +75,13 @@ def test_boundary_is_monotonic_in_time(minutes: int) -> None:
     assert seen == sorted(seen)
 
 
-def test_boundary_lands_on_the_bar_grid() -> None:
-    """A 5m anchor is always on a 5-minute mark, so it cannot split a bar."""
-    for offset in range(0, 60):
-        anchor = _last_closed_bar_boundary(_ist(11, 0) + timedelta(minutes=offset), 5)
-        assert anchor.minute % 5 == 0
-        assert anchor.second == 0
-        assert anchor.microsecond == 0
+@pytest.mark.parametrize("minutes", [30, 60])
+def test_boundary_respects_session_anchored_bars(minutes: int) -> None:
+    """A 09:15 bar is included at its end, never while it is forming."""
+    start = _ist(9, 15)
+    end = start + timedelta(minutes=minutes)
+    assert not start < _last_closed_bar_boundary(end - timedelta(seconds=1), minutes)
+    assert start < _last_closed_bar_boundary(end, minutes)
 
 
 # --- invariant 2: scoring keeps its old inputs -------------------------------------
@@ -170,20 +188,27 @@ def test_both_opt_ins_default_to_off() -> None:
     assert inspect.signature(option_report).parameters["resolve_dividend"].default is False
 
 
-def test_scoring_does_not_enable_either_opt_in() -> None:
-    """The scoring path must keep calling both with defaults.
+def test_scoring_gates_provisional_to_intraday_mode_only() -> None:
+    """Swing/backtest scoring must keep calling with defaults so historical comparisons
+    never move retroactively.
 
-    Asserted on the source because the alternative is a full scan fixture; this catches the
-    realistic regression, which is someone later passing provisional=True here to 'fix'
-    stale intraday scans and silently moving every historical comparison.
+    Live intraday scoring is allowed to read today's already-closed bars early (never the
+    still-forming bar — see `_last_closed_bar_boundary`), but only when explicitly in
+    intraday mode, and even then `data_status="stale_source"` fails it closed if the
+    candles aren't actually fresh. Asserted on the source because the alternative is a
+    full scan fixture; this catches the realistic regression of that gate becoming
+    unconditional and silently moving every historical (swing) comparison.
     """
     import inspect
+    import re
 
     from app.scoring import reports
 
     source = inspect.getsource(reports)
-    assert "provisional=" not in source, "scoring must not opt in to provisional indicators"
     assert "resolve_dividend" not in source, "scoring must not opt in to dividend resolution"
+    assert re.search(r'provisional\s*=\s*mode\s*==\s*"intraday"', source), (
+        "provisional reads must stay gated to intraday mode, never unconditional"
+    )
 
 
 def test_calibration_model_key_is_unchanged() -> None:

@@ -62,12 +62,9 @@ function parseLatestScan(body: unknown): LatestScan | null {
           score: typeof rawRegime.score === "number" ? rawRegime.score : 0,
           vix_close_bps:
             typeof rawRegime.vix_close_bps === "number" ? rawRegime.vix_close_bps : null,
-          vix_regime:
-            typeof rawRegime.vix_regime === "string" ? rawRegime.vix_regime : null,
-          breadth_pct:
-            typeof rawRegime.breadth_pct === "number" ? rawRegime.breadth_pct : null,
-          fii_long_bps:
-            typeof rawRegime.fii_long_bps === "number" ? rawRegime.fii_long_bps : null,
+          vix_regime: typeof rawRegime.vix_regime === "string" ? rawRegime.vix_regime : null,
+          breadth_pct: typeof rawRegime.breadth_pct === "number" ? rawRegime.breadth_pct : null,
+          fii_long_bps: typeof rawRegime.fii_long_bps === "number" ? rawRegime.fii_long_bps : null,
           detail: typeof rawRegime.detail === "string" ? rawRegime.detail : "",
         }
       : null;
@@ -86,8 +83,7 @@ function parseLatestScan(body: unknown): LatestScan | null {
       score: rawScore
         ? {
             total: typeof rawScore.total === "number" ? rawScore.total : 0,
-            setup_type:
-              typeof rawScore.setup_type === "string" ? rawScore.setup_type : null,
+            setup_type: typeof rawScore.setup_type === "string" ? rawScore.setup_type : null,
             blocked: rawScore.blocked === true,
           }
         : null,
@@ -99,8 +95,7 @@ function parseLatestScan(body: unknown): LatestScan | null {
     provisional: r.provisional === true,
     regime,
     matches,
-    symbols_evaluated:
-      typeof r.symbols_evaluated === "number" ? r.symbols_evaluated : 0,
+    symbols_evaluated: typeof r.symbols_evaluated === "number" ? r.symbols_evaluated : 0,
   };
 }
 
@@ -175,9 +170,7 @@ function RegimePulse({ regime }: { regime: ScanRegime }) {
       <div className="grid grid-cols-3 gap-4 border-t border-current/10 pt-3">
         <StatTile
           label="India VIX"
-          value={
-            regime.vix_close_bps != null ? (regime.vix_close_bps / 100).toFixed(1) : "—"
-          }
+          value={regime.vix_close_bps != null ? (regime.vix_close_bps / 100).toFixed(1) : "—"}
           sub={regime.vix_regime ?? undefined}
           valueClass={vixClass}
         />
@@ -309,9 +302,7 @@ export function DayBrief() {
         {data && (
           <span className="text-xs text-muted-foreground">
             {formatIstDateTime(data.as_of)}
-            {data.provisional && (
-              <span className="ml-1 text-warn">(provisional)</span>
-            )}
+            {data.provisional && <span className="ml-1 text-warn">(provisional)</span>}
           </span>
         )}
         <div className="ml-auto flex items-center gap-2">
@@ -327,10 +318,7 @@ export function DayBrief() {
             disabled={trigger.isPending}
             className="h-7 gap-1.5 text-xs"
           >
-            <RefreshCw
-              aria-hidden
-              className={cn("size-3", trigger.isPending && "animate-spin")}
-            />
+            <RefreshCw aria-hidden className={cn("size-3", trigger.isPending && "animate-spin")} />
             {trigger.isPending ? "Scanning…" : "Run scan"}
           </Button>
         </div>
@@ -379,10 +367,7 @@ export function DayBrief() {
           <div className="rounded-xl border bg-card">
             <div className="flex items-center justify-between border-b px-4 py-2.5">
               <span className="text-sm font-medium">Top candidates</span>
-              <Link
-                href="/candidates"
-                className="text-xs text-primary hover:underline"
-              >
+              <Link href="/candidates" className="text-xs text-primary hover:underline">
                 View all →
               </Link>
             </div>
@@ -393,9 +378,7 @@ export function DayBrief() {
                 ))}
               </div>
             ) : (
-              <p className="px-4 py-6 text-sm text-muted-foreground">
-                No matches in this scan.
-              </p>
+              <p className="px-4 py-6 text-sm text-muted-foreground">No matches in this scan.</p>
             )}
           </div>
         </div>
