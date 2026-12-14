@@ -202,6 +202,10 @@ class Settings(BaseSettings):
     # Session D's 1d bar is final from D+1 at this IST time (margin left past the 08:05 seen).
     daily_bar_final_next_day_ist: time = time(8, 15)
     daily_ingest_cron: str = "30 8 * * mon-sat"  # IST, after next-day finality
+    # Kite login is manual and expires daily at 06:00 IST; if it happens after the run above,
+    # that day's daily_ingest fails closed on "no valid Kite session" and would otherwise wait
+    # until tomorrow. Retries only today's own failed attempt — a no-op once it has succeeded.
+    daily_ingest_retry_cron: str = "0,15,30,45 9-11 * * mon-sat"
     reference_ingest_cron: str = "0 10 * * mon-sat"  # after daily prices and archive
     fo_history_ingest_cron: str = "15 10 * * mon-sat"
     index_valuation_ingest_cron: str = "20 10 * * mon-sat"  # NSE's trailing div yield for IV/Greeks
@@ -455,6 +459,7 @@ class Settings(BaseSettings):
     @field_validator(
         "ticks_retention_cron",
         "daily_ingest_cron",
+        "daily_ingest_retry_cron",
         "reference_ingest_cron",
         "fo_history_ingest_cron",
         "index_valuation_ingest_cron",

@@ -194,6 +194,7 @@ async def test_overview_reports_jobs_quarantine_flags_and_cursor_errors(
     assert sched["running"] is True
     assert [j["id"] for j in sched["jobs"]] == [
         "daily_ingest",
+        "daily_ingest_retry",
         "fo_history_ingest",
         "index_valuation_ingest",
         "intraday_ingest",

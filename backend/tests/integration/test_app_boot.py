@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from app.core.config import Settings
-from app.data.jobs import DAILY_INGEST_JOB_ID, INTRADAY_INGEST_JOB_ID
+from app.data.jobs import DAILY_INGEST_JOB_ID, DAILY_INGEST_RETRY_JOB_ID, INTRADAY_INGEST_JOB_ID
 from app.db.migrate import discover
 from app.db.retention import CLEANUP_JOB_ID
 from app.main import create_app
@@ -26,6 +26,7 @@ async def test_boot_migrates_serves_and_restarts_cleanly(db: Any, db_settings: S
                 [
                     CLEANUP_JOB_ID,
                     DAILY_INGEST_JOB_ID,
+                    DAILY_INGEST_RETRY_JOB_ID,
                     INTRADAY_INGEST_JOB_ID,
                     "reference_ingest",
                     "fo_history_ingest",

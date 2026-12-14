@@ -43,6 +43,7 @@ from app.data.repair import repair_provisional_daily
 log = logging.getLogger(__name__)
 
 DAILY_INGEST_JOB_ID = "daily_ingest"
+DAILY_INGEST_RETRY_JOB_ID = "daily_ingest_retry"
 INTRADAY_INGEST_JOB_ID = "intraday_ingest"
 
 # connectivity losses worth an automatic resume (the run is resumable from its cursors)
@@ -306,6 +307,21 @@ class IngestRunner:
             return out
 
         return await self._run("daily_ingest", work)
+
+    async def daily_ingest_retry(self) -> JobState | None:
+        """DAILY_INGEST_CRON fires once; a Kite login done after that leaves today's run
+        failed on "no valid Kite session" until tomorrow. Retry only today's own failed
+        attempt — a no-op once it has already succeeded (or hasn't run yet today)."""
+        today = self._clock.now().astimezone(MARKET_TZ).date()
+        last_daily = next((s for s in self.history if s.name == DAILY_INGEST_JOB_ID), None)
+        if (
+            last_daily is None
+            or last_daily.status != "failed"
+            or last_daily.started_at is None
+            or last_daily.started_at.astimezone(MARKET_TZ).date() != today
+        ):
+            return None
+        return await self.daily_ingest()
 
     async def index_valuation_ingest(self, sessions: int = 5) -> JobState:
         """Load NSE's published index valuation (P/E, P/B, trailing dividend yield).

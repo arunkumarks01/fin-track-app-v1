@@ -43,7 +43,12 @@ from app.core.kite_credentials import load as load_kite_credentials
 from app.core.logging import setup_logging
 from app.core.scheduler import build_scheduler, register_job
 from app.core.tradingdate import MARKET_TZ
-from app.data.jobs import DAILY_INGEST_JOB_ID, INTRADAY_INGEST_JOB_ID, IngestRunner
+from app.data.jobs import (
+    DAILY_INGEST_JOB_ID,
+    DAILY_INGEST_RETRY_JOB_ID,
+    INTRADAY_INGEST_JOB_ID,
+    IngestRunner,
+)
 from app.data.option_chain import OptionChain
 from app.data.ticks import TickCapture
 from app.db.migrate import migrate
@@ -324,6 +329,12 @@ def create_app(
                 ingest.daily_ingest,
                 CronTrigger.from_crontab(cfg.daily_ingest_cron, timezone=MARKET_TZ),
                 job_id=DAILY_INGEST_JOB_ID,
+            )
+            register_job(
+                scheduler,
+                ingest.daily_ingest_retry,
+                CronTrigger.from_crontab(cfg.daily_ingest_retry_cron, timezone=MARKET_TZ),
+                job_id=DAILY_INGEST_RETRY_JOB_ID,
             )
             register_job(
                 scheduler,

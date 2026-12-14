@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import asyncpg
 import pytest
@@ -92,3 +92,55 @@ async def test_daily_ingest_resumes_its_reference_stage(monkeypatch: pytest.Monk
     assert state.status == "ok"
     assert state.result["reference"]["ok"] == 1
     assert (calls, waits, state.result["resumes"]) == (2, [30.0], 1)
+
+
+async def test_daily_ingest_retry_skips_when_nothing_failed_today(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r, _ = runner(retries=2)
+    retried = False
+
+    async def daily_ingest(**_: object) -> JobState:
+        nonlocal retried
+        retried = True
+        return JobState("daily_ingest", "ok")
+
+    monkeypatch.setattr(r, "daily_ingest", daily_ingest)
+
+    # nothing in history yet
+    assert await r.daily_ingest_retry() is None
+    assert retried is False
+
+    # today's run already succeeded
+    r.history.appendleft(JobState("daily_ingest", "ok", started_at=r._clock.now()))
+    assert await r.daily_ingest_retry() is None
+    assert retried is False
+
+    # yesterday's run failed, but that is not today's gap to fix
+    r.history.appendleft(
+        JobState("daily_ingest", "failed", started_at=r._clock.now() - timedelta(days=1), error="x")
+    )
+    assert await r.daily_ingest_retry() is None
+    assert retried is False
+
+
+async def test_daily_ingest_retry_reruns_todays_failed_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r, _ = runner(retries=2)
+
+    async def daily_ingest(**_: object) -> JobState:
+        return JobState("daily_ingest", "ok")
+
+    monkeypatch.setattr(r, "daily_ingest", daily_ingest)
+    r.history.appendleft(
+        JobState(
+            "daily_ingest",
+            "failed",
+            started_at=r._clock.now(),
+            error="no valid Kite session",
+        )
+    )
+    state = await r.daily_ingest_retry()
+    assert state is not None
+    assert state.status == "ok"
