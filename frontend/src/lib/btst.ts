@@ -345,6 +345,7 @@ export type BtstCandidate = {
   direction: Direction;
   closePaisa: number;
   evidence: BtstEvidence[];
+  invalidation: string | null;
   optionContract: BtstOptionContract | null;
   historical: { overall: GapStudySummary; friday_only: GapStudySummary };
   rank: number | null;
@@ -373,6 +374,7 @@ function candidate(v: unknown): BtstCandidate {
     direction: choice(r.direction, ["bullish", "bearish"] as const, "candidate.direction"),
     closePaisa: int(r.close_paisa, "candidate.close_paisa"),
     evidence: arr(r.evidence, "candidate.evidence").map(evidence),
+    invalidation: optStr(r.invalidation, "candidate.invalidation"),
     optionContract: r.option_contract == null ? null : optionContract(r.option_contract),
     historical: {
       overall: gapStudy(historical.overall),

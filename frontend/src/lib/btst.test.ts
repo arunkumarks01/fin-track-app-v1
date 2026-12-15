@@ -103,6 +103,7 @@ const CANDIDATE = {
       previous: false,
     },
   ],
+  invalidation: "The next session opens back through today's close in the opposite direction.",
   option_contract: {
     type: "CE",
     expiry: "2026-12-24",
@@ -152,6 +153,9 @@ describe("parseBtstHistory", () => {
     expect(c.optionContract?.type).toBe("CE");
     expect(c.historical.overall.sampleSize).toBe(42);
     expect(c.rank).toBe(1);
+    expect(c.invalidation).toBe(
+      "The next session opens back through today's close in the opposite direction.",
+    );
     expect(c.rankChange).toEqual({ status: "new", note: "Newly identified this scan." });
     expect(c.comparison?.options.available).toBe(true);
     expect(c.scenarios).toHaveLength(3);

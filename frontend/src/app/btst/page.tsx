@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import Link from "next/link";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { TabBar } from "@/components/tab-bar";
 import { Button } from "@/components/ui/button";
 import {
   fetchBtstHistory,
@@ -280,6 +281,11 @@ function CandidateCard({ candidate }: { candidate: BtstCandidate }) {
         <div>
           <div className="mb-1 text-xs font-medium text-muted-foreground">Cash evidence</div>
           <EvidenceList rows={candidate.evidence} />
+          {candidate.invalidation && (
+            <p className="mt-1.5 text-xs text-muted-foreground">
+              <strong className="text-foreground">Invalidation</strong> · {candidate.invalidation}
+            </p>
+          )}
         </div>
         <div>
           <div className="mb-1 text-xs font-medium text-muted-foreground">Options side</div>
@@ -379,31 +385,42 @@ function SnapshotCard({ candidate }: { candidate: BtstCandidateSnapshot }) {
   );
 }
 
-function ScanDayCard({ day }: { day: BtstScanDay }) {
+function candidateKey(c: { symbol: string; direction: string }): string {
+  return `${c.symbol}-${c.direction}`;
+}
+
+function CandidateListRow({
+  candidate,
+  active,
+  onSelect,
+}: {
+  candidate: BtstCandidate | BtstCandidateSnapshot;
+  active: boolean;
+  onSelect: () => void;
+}) {
+  const full = isFullCandidate(candidate);
   return (
-    <section className="rounded-xl border bg-card p-4 shadow-xs">
-      <div className="flex items-center justify-between">
-        <h2 className="text-lg font-semibold">{day.tradeDay}</h2>
-        <span className="text-sm text-muted-foreground">
-          {day.symbolsEvaluated} evaluated · {day.candidatesFound} candidate(s)
-        </span>
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-pressed={active}
+      className={`block w-full border-b px-4 py-2.5 text-left text-sm transition-colors hover:bg-muted/60 aria-pressed:border-l-2 aria-pressed:border-l-primary aria-pressed:bg-primary/8 ${
+        full && !candidate.stillActive ? "opacity-60" : ""
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-medium">{candidate.symbol.replace(/^.*:/, "")}</span>
+        {full && <Money paisa={candidate.closePaisa} />}
       </div>
-      {day.candidates.length === 0 ? (
-        <p className="mt-2 text-sm text-muted-foreground">
-          {day.note ?? "No symbol met the BTST criteria this session."}
-        </p>
-      ) : (
-        <div className="mt-3 space-y-3">
-          {day.candidates.map((c) =>
-            isFullCandidate(c) ? (
-              <CandidateCard key={`${c.symbol}-${c.direction}`} candidate={c} />
-            ) : (
-              <SnapshotCard key={`${c.symbol}-${c.direction}`} candidate={c} />
-            ),
-          )}
-        </div>
-      )}
-    </section>
+      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+        <span className={candidate.direction === "bullish" ? "text-gain" : "text-loss"}>
+          {candidate.direction === "bullish" ? "▲ bullish" : "▼ bearish"}
+        </span>
+        <span>#{candidate.rank ?? "—"}</span>
+        {!full && <span className="text-warn">superseded</span>}
+        {full && !candidate.stillActive && <span className="text-warn">inactive</span>}
+      </div>
+    </button>
   );
 }
 
@@ -412,11 +429,40 @@ export default function BtstPage() {
   const [token, setToken] = useState("");
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<{ text: string; error: boolean } | null>(null);
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
   const history = useQuery({
     queryKey: ["btst-history"],
     queryFn: () => fetchBtstHistory(30),
   });
+
+  const days: BtstScanDay[] = useMemo(() => history.data?.history ?? [], [history.data]);
+  const day = days.find((d) => d.tradeDay === selectedDay) ?? days[0];
+
+  // Default to the most recent day, and fall back to it if the selected one drops out of
+  // the (30-day) window the history query returns.
+  useEffect(() => {
+    if (days.length === 0) return;
+    if (selectedDay === null || !days.some((d) => d.tradeDay === selectedDay)) {
+      setSelectedDay(days[0]!.tradeDay);
+    }
+  }, [days, selectedDay]);
+
+  // Default to the day's top-ranked candidate, and fall back to it if the selected one
+  // isn't in the current day (a day switch, or a rescan that dropped it).
+  useEffect(() => {
+    if (!day) return;
+    const keys = day.candidates.map(candidateKey);
+    if (selectedKey === null || !keys.includes(selectedKey)) {
+      setSelectedKey(keys[0] ?? null);
+    }
+  }, [day, selectedKey]);
+
+  const active = useMemo(
+    () => day?.candidates.find((c) => candidateKey(c) === selectedKey),
+    [day, selectedKey],
+  );
 
   async function runScan() {
     setPending(true);
@@ -434,62 +480,112 @@ export default function BtstPage() {
   }
 
   return (
-    <div className="flex w-full flex-col gap-6 p-4 sm:p-6">
-      <div>
-        <h1 className="text-2xl font-semibold">BTST — buy today, sell tomorrow</h1>
-        <p className="text-muted-foreground">
-          Late-session directional candidates from already-closed intraday bars, with historical
-          overnight-gap context and next-day reassessment once the session is verified. Research and
-          education only — FinTrack never places or gates an order on a BTST signal.
-        </p>
-      </div>
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex flex-col gap-4 p-4 pb-0 sm:p-6 sm:pb-0">
+        <div>
+          <h1 className="text-2xl font-semibold">BTST — buy today, sell tomorrow</h1>
+          <p className="text-muted-foreground">
+            Late-session directional candidates from already-closed intraday bars, with historical
+            overnight-gap context and next-day reassessment once the session is verified. Research
+            and education only — FinTrack never places or gates an order on a BTST signal.
+          </p>
+        </div>
 
-      {!history.isPending && history.data && !history.data.enabled && (
-        <p role="status" className="rounded-md border border-warn/40 bg-warn/10 p-3 text-sm">
-          Scheduled BTST scanning is disabled (BTST_SCAN_ENABLED=false). You can still trigger a
-          scan on demand below.
-        </p>
-      )}
+        {!history.isPending && history.data && !history.data.enabled && (
+          <p role="status" className="rounded-md border border-warn/40 bg-warn/10 p-3 text-sm">
+            Scheduled BTST scanning is disabled (BTST_SCAN_ENABLED=false). You can still trigger a
+            scan on demand below.
+          </p>
+        )}
 
-      <div className="flex flex-wrap items-end gap-2 rounded-xl border bg-card p-4 shadow-xs">
-        <label className="grid gap-1 text-sm">
-          Admin API token
-          <input
-            type="password"
-            autoComplete="off"
-            className="rounded-md border border-border bg-background px-2 py-1.5"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            disabled={pending}
+        <div className="flex flex-wrap items-end gap-2 rounded-xl border bg-card p-4 shadow-xs">
+          <label className="grid gap-1 text-sm">
+            Admin API token
+            <input
+              type="password"
+              autoComplete="off"
+              className="rounded-md border border-border bg-background px-2 py-1.5"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              disabled={pending}
+            />
+          </label>
+          <Button size="sm" disabled={pending || !token.trim()} onClick={() => void runScan()}>
+            Run BTST scan now
+          </Button>
+          {result && (
+            <span className={result.error ? "text-sm text-loss" : "text-sm text-gain"}>
+              {result.text}
+            </span>
+          )}
+        </div>
+
+        {history.isError && (
+          <p role="alert" className="text-sm text-loss">
+            {history.error instanceof Error
+              ? history.error.message
+              : "Failed to load BTST history."}
+          </p>
+        )}
+
+        {days.length > 0 && (
+          <TabBar<string>
+            tabs={days.map((d) => ({ id: d.tradeDay, label: d.tradeDay }))}
+            active={day?.tradeDay ?? days[0]!.tradeDay}
+            onSelect={(id) => {
+              setSelectedDay(id);
+              setSelectedKey(null);
+            }}
+            counts={Object.fromEntries(days.map((d) => [d.tradeDay, d.candidatesFound]))}
           />
-        </label>
-        <Button size="sm" disabled={pending || !token.trim()} onClick={() => void runScan()}>
-          Run BTST scan now
-        </Button>
-        {result && (
-          <span className={result.error ? "text-sm text-loss" : "text-sm text-gain"}>
-            {result.text}
-          </span>
         )}
       </div>
 
-      {history.isError && (
-        <p role="alert" className="text-sm text-loss">
-          {history.error instanceof Error ? history.error.message : "Failed to load BTST history."}
-        </p>
-      )}
+      <div className="min-h-0 flex-1 p-4 pt-3 sm:p-6 sm:pt-3">
+        {history.isPending ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : days.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No BTST scans recorded yet.</p>
+        ) : !day || day.candidates.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            {day?.note ?? "No symbol met the BTST criteria this session."}
+          </p>
+        ) : (
+          <div className="flex h-full min-h-0 overflow-hidden rounded-xl border bg-card">
+            {/* Left: this day's candidates, independently scrolling */}
+            <aside className="flex w-72 shrink-0 flex-col border-r">
+              <div className="border-b px-4 py-2.5 text-xs text-muted-foreground">
+                {day.symbolsEvaluated} evaluated · {day.candidatesFound} candidate(s)
+              </div>
+              <div className="flex-1 overflow-y-auto">
+                {day.candidates.map((c) => (
+                  <CandidateListRow
+                    key={candidateKey(c)}
+                    candidate={c}
+                    active={candidateKey(c) === selectedKey}
+                    onSelect={() => setSelectedKey(candidateKey(c))}
+                  />
+                ))}
+              </div>
+            </aside>
 
-      {history.isPending ? (
-        <p className="text-sm text-muted-foreground">Loading…</p>
-      ) : history.data && history.data.history.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No BTST scans recorded yet.</p>
-      ) : (
-        <div className="space-y-4">
-          {history.data?.history.map((day) => (
-            <ScanDayCard key={day.tradeDay} day={day} />
-          ))}
-        </div>
-      )}
+            {/* Right: the selected candidate's full research detail, independently scrolling */}
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+              {active ? (
+                isFullCandidate(active) ? (
+                  <CandidateCard candidate={active} />
+                ) : (
+                  <SnapshotCard candidate={active} />
+                )
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  Select a candidate to see its detail.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
