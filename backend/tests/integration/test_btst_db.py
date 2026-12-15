@@ -54,7 +54,8 @@ async def _insert_candidate(
         """INSERT INTO app.btst_candidates
            (trade_day, symbol, direction, identified_at, last_seen_at, still_active,
             close_paisa, evidence, historical, rank, rank_score, next_session)
-           VALUES ($1, $2, $3, $4, $4, $5, 250000, '[]'::jsonb, '{}'::jsonb, $6, $7, $8)""",
+           VALUES ($1, $2, $3, $4, $4, $5, 250000, '{"evidence": []}'::jsonb, '{}'::jsonb,
+                   $6, $7, $8)""",
         trade_day,
         symbol,
         direction,
@@ -201,7 +202,8 @@ async def test_scan_history_round_trips_jsonb_fields(pool: Any, db: Any) -> None
     [candidate] = day["candidates"]
     assert candidate["symbol"] == SYMBOL
     assert candidate["direction"] == "bullish"
-    assert candidate["evidence"] == evidence
+    assert candidate["evidence"] == evidence["evidence"]
+    assert candidate["invalidation"] == evidence["invalidation"]
     assert candidate["option_contract"] == option_contract
     assert candidate["historical"] == historical
     assert candidate["comparison"] == comparison

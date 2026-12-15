@@ -570,11 +570,15 @@ async def _next_session_for_any(
 
 
 def _candidate_row(c: Any) -> dict[str, Any]:
+    # Stored as one jsonb blob ({evidence, invalidation, latest_bar} -- see scan()'s INSERT);
+    # the API contract is a bare evidence array, so unwrap here rather than leak the wrapper.
+    evidence_blob = json.loads(c["evidence"])
     return {
         "symbol": c["symbol"],
         "direction": c["direction"],
         "close_paisa": c["close_paisa"],
-        "evidence": json.loads(c["evidence"]),
+        "evidence": evidence_blob["evidence"],
+        "invalidation": evidence_blob.get("invalidation"),
         "option_contract": json.loads(c["option_contract"]) if c["option_contract"] else None,
         "historical": json.loads(c["historical"]),
         "rank": c["rank"],
