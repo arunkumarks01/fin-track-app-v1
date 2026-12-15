@@ -14,8 +14,10 @@ def model_key(settings: Settings) -> str:
         "periods": settings.analytics_periods.model_dump(),
         "warmup": settings.analytics_warmup_bars,
         "opening_range": settings.analytics_opening_range_minutes,
-        "rate_bps": settings.analytics_option_rate_bps,
-        "dividend_bps": settings.analytics_option_dividend_bps,
+        # The rate/dividend now vary by day and by symbol (app/analytics/assumptions.py),
+        # so a literal number no longer makes sense here. Bumping this invalidates every
+        # stored calibration once, correctly, since the actual calculation changed.
+        "option_assumptions_version": 1,
         "snapshot_age": settings.analytics_option_snapshot_max_age_seconds,
         "scoring": settings.scoring.model_dump(
             exclude={

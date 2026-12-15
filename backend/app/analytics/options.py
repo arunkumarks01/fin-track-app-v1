@@ -56,6 +56,17 @@ class Contract:
 
 
 @dataclass(frozen=True)
+class PricingAssumptions:
+    """The resolved rate/dividend inputs for one underlying (app/analytics/assumptions.py),
+    already in Model's units (decimal, continuously compounded)."""
+
+    rate: float
+    dividend: float
+    # (years-until-ex-date, paisa amount), only ex-dates still ahead and before expiry.
+    cash_dividends: tuple[tuple[float, int], ...] = ()
+
+
+@dataclass(frozen=True)
 class Model:
     spot: int
     strike: int
@@ -63,21 +74,50 @@ class Model:
     rate: float
     dividend: float
     kind: OptionType
+    # Discrete escrow dividends (DEC): when present, `dividend` must be 0 -- a known cash
+    # payout is never also smeared into the continuous yield (that would double-count it).
+    cash_dividends: tuple[tuple[float, int], ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.cash_dividends and self.dividend:
+            raise ValueError("Model cannot combine a continuous dividend yield with an escrow")
+
+    def _spot_for_pricing(self) -> float:
+        """Spot minus the present value of any known cash dividends still ahead of expiry
+        (the standard escrowed-dividend technique) -- unchanged from `spot` when there are
+        none."""
+        if not self.cash_dividends:
+            return self.spot
+        pv = sum(amount * exp(-self.rate * t) for t, amount in self.cash_dividends)
+        return max(self.spot - pv, 0.0)
 
     def discounts(self) -> tuple[float, float]:
         return exp(-self.dividend * self.years), exp(-self.rate * self.years)
 
     def d_values(self, volatility: float) -> tuple[float, float]:
+        spot = self._spot_for_pricing()
         width = volatility * sqrt(self.years)
-        d1 = (log(self.spot / self.strike) + (self.rate - self.dividend) * self.years) / width
+        d1 = (log(spot / self.strike) + (self.rate - self.dividend) * self.years) / width
         d1 += width / 2
         return d1, d1 - width
 
     def price(self, volatility: float) -> float:
+        spot = self._spot_for_pricing()
         d1, d2 = self.d_values(volatility)
         ds, dk = self.discounts()
         sign = 1 if self.kind == "CE" else -1
-        return sign * (self.spot * ds * _cdf(sign * d1) - self.strike * dk * _cdf(sign * d2))
+        return sign * (spot * ds * _cdf(sign * d1) - self.strike * dk * _cdf(sign * d2))
+
+
+def build_model(
+    spot: int, strike: int, years: float, assumptions: PricingAssumptions, kind: OptionType
+) -> Model:
+    """The one place that decides escrow-vs-continuous-yield, so it is never made twice.
+    Escrow is used only for cash dividends still ahead and before `years` (expiry); when
+    that list is non-empty the continuous yield is forced to 0 (never both)."""
+    escrow = tuple((t, amt) for t, amt in assumptions.cash_dividends if 0 < t <= years)
+    dividend = 0.0 if escrow else assumptions.dividend
+    return Model(spot, strike, years, assumptions.rate, dividend, kind, escrow)
 
 
 def _cdf(value: float) -> float:
@@ -94,29 +134,34 @@ class Greeks:
 
 
 def greeks(model: Model, volatility: float) -> Greeks:
+    """Under an escrow (discrete cash dividends), `model.dividend` is 0 by construction, so
+    the continuous-yield term in theta is zero; the escrow's own time-decay on the forward
+    spot is already reflected through `spot` in every other term here, same as the price."""
+    spot = model._spot_for_pricing()
     d1, d2 = model.d_values(volatility)
     ds, dk = model.discounts()
     sign = 1 if model.kind == "CE" else -1
     density = exp(-d1 * d1 / 2) / sqrt(2 * pi)
     delta = sign * ds * _cdf(sign * d1)
-    gamma = ds * density / (model.spot * volatility * sqrt(model.years))
+    gamma = ds * density / (spot * volatility * sqrt(model.years))
     theta = (
-        -model.spot * ds * density * volatility / (2 * sqrt(model.years))
+        -spot * ds * density * volatility / (2 * sqrt(model.years))
         - sign * model.rate * model.strike * dk * _cdf(sign * d2)
-        + sign * model.dividend * model.spot * ds * _cdf(sign * d1)
+        + sign * model.dividend * spot * ds * _cdf(sign * d1)
     )
-    vega = model.spot * ds * density * sqrt(model.years)
+    vega = spot * ds * density * sqrt(model.years)
     rho = sign * model.strike * dk * model.years * _cdf(sign * d2)
     return Greeks(delta, gamma, theta / _DAYS_PER_YEAR, vega / 100, rho / 100)
 
 
 def implied_volatility(model: Model, premium: float, ceiling: float) -> float | None:
-    if min(model.spot, model.strike, model.years, premium, ceiling) <= 0 or not all(
+    spot = model._spot_for_pricing()
+    if min(spot, model.strike, model.years, premium, ceiling) <= 0 or not all(
         isfinite(x) for x in (model.years, model.rate, model.dividend, premium, ceiling)
     ):
         return None
     ds, dk = model.discounts()
-    s, k = model.spot * ds, model.strike * dk
+    s, k = spot * ds, model.strike * dk
     lower, upper = (max(s - k, 0), s) if model.kind == "CE" else (max(k - s, 0), k)
     if not lower < premium < upper or model.price(ceiling) < premium:
         return None
@@ -223,7 +268,7 @@ def _model_values(
     contract: Contract,
     spot: int | None,
     years: float,
-    rates: tuple[float, float] | None,
+    rates: PricingAssumptions | None,
     ceiling: float,
 ) -> tuple[float | None, Greeks | None, str | None]:
     if years <= 0:
@@ -235,7 +280,7 @@ def _model_values(
         return None, None, "missing_spot"
     if rates is None:
         return None, None, "pricing_inputs_required"
-    model = Model(spot, contract.strike, years, *rates, contract.kind)
+    model = build_model(spot, contract.strike, years, rates, contract.kind)
     iv = implied_volatility(model, mid, ceiling)
     if iv is None:
         return None, None, "premium_outside_model_bounds"
@@ -247,7 +292,7 @@ def expiry_analytics(
     previous: Mapping[tuple[date, int, OptionType], Contract],
     spot: int | None,
     years: float,
-    rates: tuple[float, float] | None,
+    rates: PricingAssumptions | None,
     ceiling: float,
     complete: bool,
 ) -> dict[str, Any]:

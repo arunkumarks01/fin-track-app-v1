@@ -8,7 +8,12 @@ import httpx
 import pytest
 
 from app.core.config import Settings
-from app.data.jobs import DAILY_INGEST_JOB_ID, DAILY_INGEST_RETRY_JOB_ID, INTRADAY_INGEST_JOB_ID
+from app.data.jobs import (
+    DAILY_INGEST_JOB_ID,
+    DAILY_INGEST_RETRY_JOB_ID,
+    INTRADAY_INGEST_JOB_ID,
+    RBI_TBILL_INGEST_JOB_ID,
+)
 from app.db.migrate import discover
 from app.db.retention import CLEANUP_JOB_ID
 from app.main import create_app
@@ -32,6 +37,7 @@ async def test_boot_migrates_serves_and_restarts_cleanly(db: Any, db_settings: S
                     "fo_history_ingest",
                     "index_valuation_ingest",
                     "news_fetch",
+                    RBI_TBILL_INGEST_JOB_ID,
                 ]
             )
             transport = httpx.ASGITransport(app=app)

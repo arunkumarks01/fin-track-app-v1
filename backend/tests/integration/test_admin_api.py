@@ -199,6 +199,7 @@ async def test_overview_reports_jobs_quarantine_flags_and_cursor_errors(
         "index_valuation_ingest",
         "intraday_ingest",
         "news_fetch",
+        "rbi_tbill_ingest",
         "reference_ingest",
         "ticks_retention_cleanup",
     ]

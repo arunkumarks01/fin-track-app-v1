@@ -37,6 +37,7 @@ from app.data.instruments import (
 from app.data.news import fetch_news
 from app.data.nse_archive import NseArchiveClient, NseArchiveError
 from app.data.nse_load import NseLoadReport, run_nse_archive_load
+from app.data.rbi_tbill import run_tbill_ingest
 from app.data.reference_load import ReferenceReport, run_reference_load
 from app.data.repair import repair_provisional_daily
 
@@ -45,6 +46,7 @@ log = logging.getLogger(__name__)
 DAILY_INGEST_JOB_ID = "daily_ingest"
 DAILY_INGEST_RETRY_JOB_ID = "daily_ingest_retry"
 INTRADAY_INGEST_JOB_ID = "intraday_ingest"
+RBI_TBILL_INGEST_JOB_ID = "rbi_tbill_ingest"
 
 # connectivity losses worth an automatic resume (the run is resumable from its cursors)
 DB_LOST: tuple[type[Exception], ...] = (
@@ -96,6 +98,7 @@ class IngestRunner:
         # Quick jobs run independently of long downloads and of each other.
         self._news_lock = asyncio.Lock()
         self._fred_lock = asyncio.Lock()
+        self._tbill_lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
         self._active: dict[str, tuple[JobState, asyncio.Task[Any]]] = {}
         self._background: dict[str, asyncio.Task[JobState]] = {}
@@ -272,6 +275,15 @@ class IngestRunner:
             return {**report.totals(), "stopped_reason": report.stopped_reason}
 
         return await self._run_light("fred_fetch", self._fred_lock, work)
+
+    async def tbill_ingest(self) -> JobState:
+        async def work() -> dict[str, Any]:
+            if self._http is None:
+                return {"stopped_reason": "no HTTP client configured"}
+            report = await run_tbill_ingest(self._pool, self._http, self._s, self._clock.now())
+            return report.totals()
+
+        return await self._run_light(RBI_TBILL_INGEST_JOB_ID, self._tbill_lock, work)
 
     async def daily_ingest(
         self, symbols: list[str] | None = None, refresh: bool = True, reset: bool = False

@@ -47,6 +47,7 @@ from app.data.jobs import (
     DAILY_INGEST_JOB_ID,
     DAILY_INGEST_RETRY_JOB_ID,
     INTRADAY_INGEST_JOB_ID,
+    RBI_TBILL_INGEST_JOB_ID,
     IngestRunner,
 )
 from app.data.option_chain import OptionChain
@@ -365,6 +366,12 @@ def create_app(
                 ingest.news_fetch,
                 CronTrigger.from_crontab(cfg.news_fetch_cron, timezone=MARKET_TZ),
                 job_id="news_fetch",
+            )
+            register_job(
+                scheduler,
+                ingest.tbill_ingest,
+                CronTrigger.from_crontab(cfg.rbi_tbill_ingest_cron, timezone=MARKET_TZ),
+                job_id=RBI_TBILL_INGEST_JOB_ID,
             )
             if cfg.paper_forward_enabled and cfg.paper_forward_account_id is not None:
                 _fwd_account = cfg.paper_forward_account_id

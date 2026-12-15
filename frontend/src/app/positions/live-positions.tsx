@@ -13,6 +13,7 @@ import {
   type KiteHolding,
   type KitePosition,
   type KiteStatus,
+  type PricingAssumptions,
   type RiskScenarios,
   type RiskState,
   type RiskSummary,
@@ -71,11 +72,34 @@ function SignedMoney({ paisa }: { paisa: number }) {
   );
 }
 
+function AssumptionsNote({ assumptions }: { assumptions: PricingAssumptions | null }) {
+  if (assumptions === null) return null;
+  const rate =
+    assumptions.rateBps !== null
+      ? `rate ${(assumptions.rateBps / 100).toFixed(2)}%${
+          assumptions.rateSource ? ` (${assumptions.rateSource.replaceAll("_", " ")})` : ""
+        }`
+      : null;
+  const dividend =
+    assumptions.dividendBps !== null
+      ? `dividend ${(assumptions.dividendBps / 100).toFixed(2)}%${
+          assumptions.dividendSource ? ` (${assumptions.dividendSource.replaceAll("_", " ")})` : ""
+        }${assumptions.cashDividendsUsed ? " — priced as a discrete payout" : ""}`
+      : null;
+  const parts = [rate, dividend].filter((p): p is string => p !== null);
+  if (parts.length === 0) return null;
+  return <p className="text-xs text-muted-foreground">{parts.join(" · ")}</p>;
+}
+
 function ScenarioTable({ scenarios }: { scenarios: RiskScenarios }) {
   if (!scenarios.available) {
     return (
       <p className="text-xs text-muted-foreground">
-        Risk scenarios unavailable: {scenarios.reason.replaceAll("_", " ")}.
+        Risk scenarios unavailable: {scenarios.reason.replaceAll("_", " ")}
+        {scenarios.dividendUnavailableReason
+          ? ` (dividend: ${scenarios.dividendUnavailableReason.replaceAll("_", " ")})`
+          : ""}
+        .
       </p>
     );
   }
@@ -90,6 +114,9 @@ function ScenarioTable({ scenarios }: { scenarios: RiskScenarios }) {
             }`
           : "Linear P&L at each move"}
       </p>
+      {scenarios.basis === "black_scholes" && (
+        <AssumptionsNote assumptions={scenarios.assumptions} />
+      )}
       <table className="text-xs">
         <thead>
           <tr className="text-left text-muted-foreground">

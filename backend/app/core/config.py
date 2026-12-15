@@ -259,18 +259,20 @@ class Settings(BaseSettings):
     analytics_warmup_bars: int = Field(default=800, ge=0, le=5000)
     analytics_max_result_bars: int = Field(default=500, ge=1, le=2000)
     analytics_opening_range_minutes: int = Field(default=15, ge=1, le=120)
-    # CONTINUOUSLY COMPOUNDED, in bps: Model.discounts() is exp(-r*t). RBI publishes the
-    # T-bill as a simple ACT/365 yield, so convert before setting this —
-    # r_cc = ln(100/price) / (days/365). The 2026-12-02 91-day auction at 98.5000
-    # (RBI's 6.1081% simple) is 6.0621% continuous, i.e. 606.
-    analytics_option_rate_bps: int | None = Field(default=None, ge=-2000, le=5000)
-    # NOT a default for the options API: the trailing yield spans ~0.5%-3.5% across indices,
-    # so one number would be wrong for most underlyings. /api/analytics/options resolves it
-    # per underlying from app.index_valuation instead, and leaves IV/Greeks unavailable when
-    # there is none. This field remains the scoring path's explicit input and part of its
-    # calibration model_key, so removing it would invalidate stored calibrations.
-    analytics_option_dividend_bps: int | None = Field(default=None, ge=0, le=5000)
+    # TEMPORARY, EXPLICITLY-DATED FALLBACK ONLY: app/analytics/assumptions.py.resolve_rate_bps
+    # prefers the newest real app.tbill_auctions row; this is used only when none exists yet
+    # (e.g. a fresh database, before rbi_tbill_ingest's first successful run). CONTINUOUSLY
+    # COMPOUNDED, in bps: Model.discounts() is exp(-r*t). RBI publishes the T-bill as a simple
+    # ACT/365 yield, so convert before setting this — r_cc = ln(100/price) / (days/365). The
+    # 2026-12-02 91-day auction at 98.5000 (RBI's 6.1081% simple) is 6.0621% continuous, 606bps.
+    analytics_option_rate_bps: int | None = Field(default=606, ge=-2000, le=5000)
     analytics_dividend_max_age_days: int = Field(default=7, ge=1, le=90)
+    # How far back app/analytics/assumptions.py.resolve_dividend_bps looks for a stock's own
+    # dividend actions, and how far app.adjustment_days coverage must reach for a zero result
+    # to count as confirmed rather than merely unscanned.
+    analytics_dividend_lookback_days: int = Field(default=365, ge=30, le=1460)
+    # Twice weekly (auctions are Wednesdays; Thursday catches RBI's own same-week correction).
+    rbi_tbill_ingest_cron: str = "15 10 * * wed,thu"
     analytics_option_vol_ceiling: float = Field(default=5.0, gt=0, le=20)
     analytics_option_snapshot_max_age_seconds: int = Field(default=900, ge=1)
     analytics_iv_tenor_days: int = Field(default=30, ge=1, le=90)

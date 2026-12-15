@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from app.analytics.indicators import Bar
-from app.analytics.options import Contract, Model, OptionType, expiry_analytics
+from app.analytics.options import Contract, Model, OptionType, PricingAssumptions, expiry_analytics
 from app.analytics.technical import Calendar, technical_series
 from app.broker.kite.client import parse_candle
 from app.core.tradingdate import MARKET_TZ
@@ -74,7 +74,7 @@ def _snapshot() -> dict[str, Any]:
         "daily_ready": daily_rows[-1],
         "recorded_intraday": intraday_rows[-1],
         "option_expiry": expiry_analytics(
-            contracts, prior, 100_000, 30 / 365, (0.06, 0.01), 5, True
+            contracts, prior, 100_000, 30 / 365, PricingAssumptions(0.06, 0.01), 5, True
         ),
     }
 

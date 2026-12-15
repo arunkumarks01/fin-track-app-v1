@@ -24,7 +24,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, Literal
 
 from app.analytics.chain import option_report, years_to_expiry
-from app.analytics.options import Model, greeks
+from app.analytics.options import PricingAssumptions, build_model, greeks
 from app.analytics.technical import indicator_report
 from app.backtest.event_study import overnight_gap_study
 from app.backtest.history import verified_daily_history
@@ -111,14 +111,10 @@ def _time_decay(
     years_now = years_to_expiry(expiry, now, False)
     if years_now <= 0:
         return None
-    model = Model(
-        spot,
-        contract["strike_paisa"],
-        years_now,
-        rate_bps / 10000,
-        dividend_bps / 10000,
-        contract["type"],
+    assumptions = PricingAssumptions(
+        rate_bps / 10000, dividend_bps / 10000, dividend.get("upcoming_cash_dividends") or ()
     )
+    model = build_model(spot, contract["strike_paisa"], years_now, assumptions, contract["type"])
     g = greeks(model, iv_pct / 100)
     overnight_paisa = None
     if next_session is not None:
@@ -206,13 +202,11 @@ def _project_option_value(
     years = years_to_expiry(expiry, at_open, False)
     if years <= 0:
         return None
-    model = Model(
-        projected_spot,
-        contract["strike_paisa"],
-        years,
-        rate_bps / 10000,
-        dividend_bps / 10000,
-        contract["type"],
+    assumptions = PricingAssumptions(
+        rate_bps / 10000, dividend_bps / 10000, dividend.get("upcoming_cash_dividends") or ()
+    )
+    model = build_model(
+        projected_spot, contract["strike_paisa"], years, assumptions, contract["type"]
     )
     return max(0, round(model.price(iv_pct / 100)))
 
@@ -333,15 +327,7 @@ async def evaluate_symbol(
 
     ticker = symbol.partition(":")[2]
     underlying = "NIFTY" if ticker == "NIFTY 50" else ticker
-    chain = await option_report(
-        conn,
-        underlying,
-        as_of,
-        settings.analytics_option_rate_bps,
-        None,
-        settings,
-        resolve_dividend=True,
-    )
+    chain = await option_report(conn, underlying, as_of, settings)
     contract = option_candidate(
         chain, "intraday", _OPTION_TYPE[direction], values, settings.scoring
     )

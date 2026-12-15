@@ -79,11 +79,8 @@ async def options(
             conn,
             underlying,
             anchor,
-            rate_bps if rate_bps is not None else settings.analytics_option_rate_bps,
-            # No settings fallback here: an unset dividend_bps is resolved per underlying
-            # from NSE's published yield, or left unavailable with a reason.
-            dividend_bps,
             settings,
-            resolve_dividend=True,
+            rate_bps=rate_bps,
+            dividend_bps=dividend_bps,
         )
     return JSONResponse(body)

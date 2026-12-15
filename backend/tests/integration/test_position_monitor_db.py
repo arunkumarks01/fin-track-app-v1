@@ -184,9 +184,7 @@ async def test_option_position_reprices_with_black_scholes_when_inputs_are_verif
     pool: Any, db_settings: Settings
 ) -> None:
     expiry = date(2026, 12, 31)
-    settings = db_settings.model_copy(
-        update={"analytics_option_rate_bps": 650, "analytics_option_dividend_bps": 120}
-    )
+    settings = db_settings.model_copy(update={"analytics_option_rate_bps": 650})
     async with pool.acquire() as conn:
         await _instrument(
             conn,
@@ -202,6 +200,15 @@ async def test_option_position_reprices_with_black_scholes_when_inputs_are_verif
             """INSERT INTO app.ohlcv_candles (symbol, timeframe, ts, open, high, low, close, volume)
                VALUES ('NSE:RELIANCE', '1d', $1, 250000, 255000, 248000, 252000, 1000000)""",
             canonical_daily_ts(NOW.date(), IST),
+        )
+        # Full lookback coverage, no dividend actions: a real, confirmed zero (not merely
+        # unscanned) — resolve_dividend_bps / app.analytics.assumptions.
+        await conn.execute(
+            """INSERT INTO app.adjustment_days (symbol, trade_date, window_no, f_daily, quality)
+               VALUES ('NSE:RELIANCE', $1, 0, 1, 'measured'),
+                      ('NSE:RELIANCE', $2, 0, 1, 'measured')""",
+            NOW.date() - timedelta(days=settings.analytics_dividend_lookback_days),
+            NOW.date(),
         )
         option = _position(
             "RELIANCE26DEC2600CE",
@@ -223,9 +230,12 @@ async def test_option_position_reprices_with_black_scholes_when_inputs_are_verif
     assert up["projected_premium_paisa"] > down["projected_premium_paisa"]
 
 
-async def test_option_position_without_rate_and_dividend_assumptions_is_honest(
+async def test_option_position_without_dividend_coverage_is_honest(
     pool: Any, db_settings: Settings
 ) -> None:
+    """No app.adjustment_days coverage at all for this symbol: a missing-coverage
+    dividend (never guessed as zero) leaves the scenario unavailable, even though the
+    rate itself resolves via the dated config fallback."""
     async with pool.acquire() as conn:
         await _instrument(
             conn,
@@ -243,6 +253,8 @@ async def test_option_position_without_rate_and_dividend_assumptions_is_honest(
     assert scenarios == {
         "available": False,
         "reason": "rate_or_dividend_assumption_not_configured",
+        "rate_unavailable_reason": None,
+        "dividend_unavailable_reason": "missing_coverage",
     }
 
 

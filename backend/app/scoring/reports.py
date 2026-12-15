@@ -152,18 +152,7 @@ async def candidate_report(
     nse = symbol.startswith("NSE:")
     trade_date = datetime.fromtimestamp(latest["t"], MARKET_TZ).date() if latest else None
     if instrument == "option":
-        chain = (
-            await option_report(
-                conn,
-                underlying,
-                as_of,
-                settings.analytics_option_rate_bps,
-                settings.analytics_option_dividend_bps,
-                settings,
-            )
-            if nse and usable
-            else {}
-        )
+        chain = await option_report(conn, underlying, as_of, settings) if nse and usable else {}
         if mode == "intraday" and trade_date != as_of.astimezone(MARKET_TZ).date():
             # An old technical signal cannot be combined with a current contract quote.
             chain = {}

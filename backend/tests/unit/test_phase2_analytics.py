@@ -15,6 +15,7 @@ from app.analytics.indicators import Bar, calculate, ema
 from app.analytics.options import (
     Contract,
     Model,
+    PricingAssumptions,
     constant_tenor_iv,
     expiry_analytics,
     greeks,
@@ -177,7 +178,7 @@ def test_options_regression_paired_strikes_oi_buildup_and_missing_fields() -> No
     assert unpaired["max_pain_strikes_paisa"] is None
     assert unpaired["pcr_oi"] is None
     zero = Contract(expiry, 100, "CE", 6, 5, 1, 1, 0, 0)
-    report = expiry_analytics([zero, puts[1]], {}, 100, 0.2, (0, 0), 5, True)
+    report = expiry_analytics([zero, puts[1]], {}, 100, 0.2, PricingAssumptions(0, 0), 5, True)
     assert report["pcr_oi"] is None
     assert report["contracts"][0]["unavailable_reason"] == "missing_or_crossed_quote"
 

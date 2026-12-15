@@ -1,5 +1,52 @@
 # Changelog
 
+## [Unreleased] — Retry daily_ingest after a late Kite login; shared option-pricing assumptions
+
+**Retry gap fix**: `daily_ingest_cron` fires once (08:30 IST); a Kite login done after that
+left that day's daily candles/indicators stale until tomorrow's same slot. Added
+`daily_ingest_retry` (`app/data/jobs.py`'s `daily_ingest_retry()`, new `DAILY_INGEST_RETRY_CRON`,
+`0,15,30,45 9-11 * * mon-sat`): re-runs only today's own failed `daily_ingest` attempt, a no-op
+once it has already succeeded or hasn't run yet today. Deployed as `daily-retry-20261214`.
+
+**Shared option-pricing assumptions service** (replaces two flat, never-configured settings —
+`ANALYTICS_OPTION_RATE_BPS`/`ANALYTICS_OPTION_DIVIDEND_BPS` — that left every option risk
+scenario permanently `unavailable`):
+- `app/data/rbi_tbill.py` + migration `0039_option_assumptions.sql` (`app.tbill_auctions`):
+  automates the risk-free rate from RBI's 91-day T-bill auctions. No clean API exists; rather
+  than scrape RBI's press-release pages directly (checked live 2026-12-14: the newer CMS's
+  per-release permalinks now 301 to the bare homepage — mid-migration), the fetcher reuses
+  `app.news_items`, already populated every `NEWS_FETCH_CRON` by the existing `rbi_press`
+  feed — finds the newest item whose title mentions T-Bills, fetches that one page, and
+  parses its "Cut-off price / Yield" table (91/182/364-day columns, in that fixed order).
+  Fail-closed: an unmatched page is skipped, never guessed. New `rbi_tbill_ingest` job
+  (`RBI_TBILL_INGEST_CRON`, Wed+Thu mornings) and `POST /api/data/tbill/verify` /
+  `GET /api/data/tbill` for the manual fallback. `ANALYTICS_OPTION_RATE_BPS` (default 606,
+  the documented 2026-12-02 auction) is now only the dated last-resort fallback.
+- `app/analytics/assumptions.py`: `resolve_rate_bps` (newest verified auction on or before
+  `as_of`, else the dated fallback) and `resolve_dividend_bps` (an index delegates unchanged
+  to `app.index_valuation`; a stock resolves from FinTrack's own verified
+  `app.corporate_actions` + `app.adjustment_days` coverage, distinguishing a confirmed zero
+  from data that simply doesn't reach back far enough, and an unstated dividend amount from
+  either — never guessed). Both point-in-time, so a backtest-style re-evaluation of a past day
+  never sees an assumption that didn't exist yet.
+- `app/analytics/options.py`'s `Model` gained discrete ex-dividend escrow support
+  (`cash_dividends`, `build_model()`) for a stock with a known payout before expiry, instead of
+  smearing it into the continuous yield. Rewired into every consumer that priced an option:
+  `app/analytics/chain.py` (option chain/Greeks — dividend resolution now covers stocks, not
+  only indices), `app/risk/live.py` (Kite position risk scenarios — real behavior change:
+  stock-option positions go from permanently unavailable to actually pricing), `app/scoring/
+  btst.py`, `app/scoring/reports.py` (scanner option rows now resolve a dividend too, a
+  deliberate, flagged behavior change). `app/scoring/calibration.py`'s `model_key` swapped its
+  literal rate/dividend numbers for a fixed `option_assumptions_version` marker, intentionally
+  invalidating stored calibrations once.
+- Frontend (`frontend/src/lib/kite-positions.ts`, `positions/live-positions.tsx`) and the MCP
+  server (`get_option_chain`, `get_broker_positions`) surface each assumption's resolved
+  source/effective date, and a missing-coverage/unstated-amount/confirmed-zero dividend
+  reason, instead of a bare number.
+- Verified: new unit/DB tests (`test_rbi_tbill.py`, `test_option_assumptions_db.py`, updated
+  `test_provisional_intraday.py`/`test_position_monitor_db.py`/`test_phase2_*`), full backend
+  unit + DB-backed suite, MCP 23/23, frontend lint/typecheck/format/vitest all clean.
+
 ## [Unreleased] — Release-readiness audit, 23-issue baseline verification, UI polish pass
 
 A final independent release-readiness audit against `docs/UPGRADE_PLAN.md`/

@@ -996,7 +996,13 @@ async def get_option_chain(
 
     warnings.append(
         "IV and Greeks use Black-Scholes-Merton with positive two-sided quote midpoint. "
-        "Rates and dividends are configurable; check the response for pricing_model details."
+        "The risk-free rate comes from RBI's own 91-day T-bill auctions and the dividend "
+        "yield is resolved per underlying (NSE's published trailing yield for an index; "
+        "FinTrack's own verified corporate-action history for a stock, with a real zero "
+        "told apart from data that simply doesn't reach far back enough) — never a single "
+        "global assumption. Check pricing_inputs in the response for each one's source, "
+        "effective date and freshness; a stock near an ex-dividend date before expiry "
+        "prices that payout discretely instead of smearing it into the yield."
     )
     warnings.append(
         "Bid/ask spread is derived from stored bid and ask. OI change compares with the prior session; intraday OI change compares with the prior same-session snapshot when available."
@@ -1576,6 +1582,10 @@ async def get_broker_positions(symbol: str | None = None) -> dict[str, Any]:
 
     Args:
         symbol: Optional filter to one instrument (EXCHANGE:TRADINGSYMBOL).
+
+    Each option position's risk_scenarios carries the resolved rate (RBI 91-day T-bill)
+    and dividend (per-underlying, never a global default) under "assumptions", with their
+    source and effective date; "available": false states why instead of guessing a Greek.
     """
     async with _client() as http:
         try:

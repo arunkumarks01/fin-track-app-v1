@@ -1,9 +1,13 @@
-"""Guards for the opt-in provisional intraday path and the per-underlying dividend yield.
+"""Guards for the opt-in provisional intraday path and the shared option-pricing
+assumptions service's dividend-override path.
 
 Two invariants are defended here:
   1. the forming bar is NEVER read, however the clock falls inside it — storing or
      analysing a half-built bar is what quarantines minutes permanently elsewhere;
-  2. the scoring path keeps its old inputs, so scans and backtests do not shift.
+  2. an explicit dividend override always wins over any lookup, with no DB query made.
+
+(Per-underlying resolution itself — the real RBI-rate / corporate-action logic — is DB-backed
+and lives in tests/integration/test_option_assumptions_db.py, not here.)
 """
 
 from __future__ import annotations
@@ -12,7 +16,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
-from app.analytics.chain import _continuous_bps, _rates, _resolve_dividend
+from app.analytics.chain import _resolve_dividend
 from app.analytics.indicators import Bar
 from app.analytics.technical import (
     Calendar,
@@ -84,30 +88,7 @@ def test_boundary_respects_session_anchored_bars(minutes: int) -> None:
     assert start < _last_closed_bar_boundary(end, minutes)
 
 
-# --- invariant 2: scoring keeps its old inputs -------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_scoring_default_does_not_resolve_a_dividend() -> None:
-    """option_report's default must not look a yield up.
-
-    The scoring path has always passed dividend_bps=None, which left IV and Greeks
-    unavailable. If resolution were on by default it would start producing Greeks there
-    and move scan scores, so the default must stay opt-out.
-    """
-    settings = build_settings()
-
-    class ExplodingConn:
-        async def fetchrow(self, *_: object, **__: object) -> None:
-            raise AssertionError("the scoring path must not query index_valuation")
-
-    resolved = await _resolve_dividend(
-        ExplodingConn(), "BANKNIFTY", None, _ist(13, 0), settings, resolve=False
-    )
-    assert resolved["bps"] is None
-    assert resolved["reason"] == "dividend_not_supplied"
-    # With no dividend the model is not run at all, even given a rate.
-    assert _rates(606, resolved["bps_continuous"]) is None
+# --- invariant 2: an explicit override always wins, with no lookup -----------------
 
 
 @pytest.mark.asyncio
@@ -118,11 +99,15 @@ async def test_explicit_dividend_wins_over_any_lookup() -> None:
         async def fetchrow(self, *_: object, **__: object) -> None:
             raise AssertionError("an explicit dividend must not trigger a lookup")
 
+        async def fetch(self, *_: object, **__: object) -> None:
+            raise AssertionError("an explicit dividend must not trigger a lookup")
+
     resolved = await _resolve_dividend(
-        ExplodingConn(), "BANKNIFTY", 98, _ist(13, 0), build_settings(), resolve=True
+        ExplodingConn(), "BANKNIFTY", 98, _ist(13, 0), build_settings(), None
     )
     assert resolved["bps"] == 98
     assert resolved["source"] == "caller_override"
+    assert resolved["upcoming_cash_dividends"] == ()
 
 
 # --- the in-progress session is recognised only on the provisional path ------------
@@ -177,15 +162,13 @@ def test_finalized_path_sees_no_running_session() -> None:
     assert Calendar([day], {}, {}, frozenset()).in_progress is None
 
 
-def test_both_opt_ins_default_to_off() -> None:
-    """The scanner and backtests rely on these defaults; flipping either shifts results."""
+def test_provisional_opt_in_defaults_to_off() -> None:
+    """The scanner and backtests rely on this default; flipping it shifts results."""
     import inspect
 
-    from app.analytics.chain import option_report
     from app.analytics.technical import indicator_report
 
     assert inspect.signature(indicator_report).parameters["provisional"].default is False
-    assert inspect.signature(option_report).parameters["resolve_dividend"].default is False
 
 
 def test_scoring_gates_provisional_to_intraday_mode_only() -> None:
@@ -195,9 +178,7 @@ def test_scoring_gates_provisional_to_intraday_mode_only() -> None:
     Live intraday scoring is allowed to read today's already-closed bars early (never the
     still-forming bar — see `_last_closed_bar_boundary`), but only when explicitly in
     intraday mode, and even then `data_status="stale_source"` fails it closed if the
-    candles aren't actually fresh. Asserted on the source because the alternative is a
-    full scan fixture; this catches the realistic regression of that gate becoming
-    unconditional and silently moving every historical (swing) comparison.
+    candles aren't actually fresh.
     """
     import inspect
     import re
@@ -205,58 +186,22 @@ def test_scoring_gates_provisional_to_intraday_mode_only() -> None:
     from app.scoring import reports
 
     source = inspect.getsource(reports)
-    assert "resolve_dividend" not in source, "scoring must not opt in to dividend resolution"
     assert re.search(r'provisional\s*=\s*mode\s*==\s*"intraday"', source), (
         "provisional reads must stay gated to intraday mode, never unconditional"
     )
 
 
-def test_calibration_model_key_is_unchanged() -> None:
+def test_calibration_model_key_is_pinned_to_the_assumptions_version_marker() -> None:
     """Pinned: stored calibrations are matched by this key, so a change orphans them.
 
-    Verified equal to the key computed at commit 207db25, before the per-underlying
-    dividend work. analytics_option_dividend_bps is deliberately still a setting for
-    exactly this reason — removing it would alter the key even though the scoring path
-    never resolves a yield.
+    The rate/dividend used to be two literal settings baked into this key; now that both
+    vary by day and by symbol (app/analytics/assumptions.py), the key instead embeds a
+    fixed `option_assumptions_version` marker. Bumping it is the deliberate, one-time way
+    to invalidate every stored calibration when the pricing model itself changes again.
     """
     from app.scoring.calibration import model_key
 
     assert (
         model_key(build_settings())
-        == "83c85c5470e7f6df9d62ffc6cfcaa87f6154b2caf62d2abab4c0098ba82519c4"
+        == "3fde7b5227ec509c703c1782f426b163439ef8fa840e4d6a81fc019c5282f3b6"
     )
-
-
-# --- both inputs required, and the compounding conversion --------------------------
-
-
-@pytest.mark.parametrize(
-    ("rate", "dividend"),
-    [(None, 98), (606, None), (None, None)],
-)
-def test_model_is_withheld_unless_both_inputs_exist(rate: int | None, dividend: int | None) -> None:
-    """A missing rate or dividend leaves IV/Greeks unavailable rather than assumed."""
-    assert _rates(rate, dividend) is None
-
-
-def test_both_inputs_present_runs_the_model() -> None:
-    assert _rates(606, 98) == (0.0606, 0.0098)
-
-
-def test_published_yield_is_converted_to_continuous_compounding() -> None:
-    """Model.discounts() is exp(-q*t), so a published annual yield needs ln(1+q).
-
-    The correction is immaterial for a small yield but real for a large one: NIFTY IT's
-    3.53% is 347 bps continuous, not 353.
-    """
-    assert _continuous_bps(98) == 98  # NIFTY BANK 0.98% — unchanged at bps precision
-    assert _continuous_bps(132) == 131  # NIFTY 50 1.33%
-    assert _continuous_bps(353) == 347  # NIFTY IT 3.53% — a 6 bps correction
-    assert _continuous_bps(0) == 0  # a real published zero stays zero
-
-
-def test_continuous_conversion_is_monotonic_and_never_exceeds_input() -> None:
-    """ln(1+q) < q for q > 0, and order is preserved."""
-    values = [_continuous_bps(b) for b in range(0, 2000, 7)]
-    assert values == sorted(values)
-    assert all(c <= b for c, b in zip(values, range(0, 2000, 7), strict=True))

@@ -19,6 +19,9 @@ GET  /api/data/stock?symbol    → one stock: names, NSE actions vs Kite, data h
 GET  /api/data/reference[?days] → 1e ledger + FII/DII/Pro/Client derivatives positions
 POST /api/data/ingest/news | ingest/fred → fetch now (bearer)
 GET  /api/data/news, /macro    → recent headlines + feed status; FRED series + status
+POST /api/data/ingest/tbill    → fetch the newest RBI 91-day T-bill result now (bearer)
+POST /api/data/tbill/verify    → record a verified T-bill result by hand (bearer)
+GET  /api/data/tbill           → stored T-bill auction results, newest first
 POST /api/data/calendar/import → reviewed economic-calendar CSV, all-or-nothing (bearer)
 GET  /api/data/calendar[?days] → upcoming economic events with their source links
 GET  /api/data/ticks           → 1d: tick capture status, Parquet export ledger, chain snapshots
@@ -30,9 +33,11 @@ GET  /api/data/candles         → paged chart candles per interval, adjusted or
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.tradingdate import MARKET_TZ
 from app.data.adjustment_report import adjustments_summary, repairs_report, symbol_adjustments
@@ -53,6 +58,7 @@ from app.data.nse_constituents import get_latest_constituents, load_index_consti
 from app.data.nse_load import reset_archive_day
 from app.data.nse_reference import DATASETS
 from app.data.participant_usable import reviewed_participants
+from app.data.rbi_tbill import TERM_DAYS, continuous_rate_bps
 from app.data.reference_report import (
     macro_latest,
     participant_positions,
@@ -636,6 +642,93 @@ async def start_news(request: Request) -> JSONResponse:
 async def start_fred(request: Request) -> JSONResponse:
     state = await _runner(request).fred_fetch()
     return JSONResponse(state.to_dict(), status_code=200 if state.status == "ok" else 503)
+
+
+@router.post("/ingest/tbill")
+async def start_tbill(request: Request) -> JSONResponse:
+    state = await _runner(request).tbill_ingest()
+    return JSONResponse(state.to_dict(), status_code=200 if state.status == "ok" else 503)
+
+
+class TBillVerifyInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    auction_date: date
+    cutoff_price: Decimal = Field(gt=0, lt=100)  # per Rs.100 face value, e.g. 98.5651
+    ytm_simple_pct: Decimal | None = Field(default=None, gt=0, lt=100)
+    source_url: str = Field(min_length=1, max_length=500)
+
+
+@router.post("/tbill/verify")
+async def post_tbill_verify(request: Request, body: TBillVerifyInput) -> JSONResponse:
+    """Record a verified RBI 91-day T-bill result by hand — the manual fallback for when
+    the automated fetch/parse (app/data/rbi_tbill.py) can't keep up, same spirit as the
+    reviewed economic-calendar CSV import. Overwrites any existing row for the same date."""
+    price_1e4 = round(body.cutoff_price * 10_000)
+    ytm_bps = round(body.ytm_simple_pct * 100) if body.ytm_simple_pct is not None else None
+    rate_bps = continuous_rate_bps(price_1e4, TERM_DAYS)
+    now = request.app.state.clock.now()
+    async with request.app.state.pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO app.tbill_auctions
+                   (term_days, auction_date, cutoff_price_1e4, ytm_simple_bps,
+                    rate_continuous_bps, source_url, raw_excerpt, fetched_at, verified)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true)
+               ON CONFLICT (term_days, auction_date) DO UPDATE SET
+                   cutoff_price_1e4 = EXCLUDED.cutoff_price_1e4,
+                   ytm_simple_bps = EXCLUDED.ytm_simple_bps,
+                   rate_continuous_bps = EXCLUDED.rate_continuous_bps,
+                   source_url = EXCLUDED.source_url,
+                   raw_excerpt = EXCLUDED.raw_excerpt,
+                   fetched_at = EXCLUDED.fetched_at,
+                   verified = true""",
+            TERM_DAYS,
+            body.auction_date,
+            price_1e4,
+            ytm_bps,
+            rate_bps,
+            body.source_url,
+            f"manually verified: {body.cutoff_price} per Rs.100 ({body.source_url})",
+            now,
+        )
+    return JSONResponse(
+        {
+            "auctionDate": body.auction_date.isoformat(),
+            "cutoffPrice": str(body.cutoff_price),
+            "rateContinuousBps": rate_bps,
+            "verified": True,
+        }
+    )
+
+
+@router.get("/tbill")
+async def get_tbill(request: Request, limit: int = 20) -> JSONResponse:
+    if not 1 <= limit <= 200:
+        return JSONResponse({"detail": "limit must be 1..200"}, status_code=422)
+    async with request.app.state.pool.acquire() as conn:
+        rows = await conn.fetch(
+            """SELECT term_days, auction_date, cutoff_price_1e4, ytm_simple_bps,
+                      rate_continuous_bps, source_url, fetched_at, verified
+               FROM app.tbill_auctions ORDER BY auction_date DESC LIMIT $1""",
+            limit,
+        )
+    return JSONResponse(
+        {
+            "auctions": [
+                {
+                    "termDays": r["term_days"],
+                    "auctionDate": r["auction_date"].isoformat(),
+                    "cutoffPrice": r["cutoff_price_1e4"] / 10_000,
+                    "ytmSimpleBps": r["ytm_simple_bps"],
+                    "rateContinuousBps": r["rate_continuous_bps"],
+                    "sourceUrl": r["source_url"],
+                    "fetchedAt": r["fetched_at"].isoformat(),
+                    "verified": r["verified"],
+                }
+                for r in rows
+            ]
+        }
+    )
 
 
 @router.get("/news")

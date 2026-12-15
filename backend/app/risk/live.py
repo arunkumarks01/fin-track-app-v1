@@ -17,9 +17,11 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Literal, cast
 
+from app.analytics.assumptions import resolve_dividend_bps, resolve_rate_bps
 from app.analytics.chain import years_to_expiry
-from app.analytics.options import Model, OptionType, implied_volatility
+from app.analytics.options import OptionType, PricingAssumptions, build_model, implied_volatility
 from app.core.config import Settings
+from app.core.tradingdate import MARKET_TZ, trading_date_of
 from app.risk.correlation import portfolio_correlation
 from app.risk.parameters import RiskParameters
 
@@ -114,10 +116,20 @@ async def risk_scenarios(
         }
     if kind not in ("CE", "PE"):
         return {"available": False, "reason": f"unsupported_instrument_type_{kind}"}
-    rate_bps = settings.analytics_option_rate_bps
-    dividend_bps = settings.analytics_option_dividend_bps
+    expiry = cast(date, instrument["expiry"])
+    as_of_date = trading_date_of(as_of, MARKET_TZ)
+    rate = await resolve_rate_bps(conn, as_of_date, settings)
+    dividend = await resolve_dividend_bps(
+        conn, instrument["name"], as_of_date, settings, expiry=expiry
+    )
+    rate_bps, dividend_bps = rate["bps"], dividend["bps_continuous"]
     if rate_bps is None or dividend_bps is None:
-        return {"available": False, "reason": "rate_or_dividend_assumption_not_configured"}
+        return {
+            "available": False,
+            "reason": "rate_or_dividend_assumption_not_configured",
+            "rate_unavailable_reason": rate.get("reason"),
+            "dividend_unavailable_reason": dividend.get("reason"),
+        }
     underlying_symbol = _underlying_symbol(instrument["name"], settings.chain_index_spot)
     spot_row = await conn.fetchrow(
         """SELECT close FROM app.ohlcv_candles
@@ -130,21 +142,21 @@ async def risk_scenarios(
         return {"available": False, "reason": "underlying_price_unavailable"}
     underlying_spot = spot_row["close"]
     index = instrument["name"] in settings.chain_index_spot
-    years = years_to_expiry(cast(date, instrument["expiry"]), as_of, index)
+    years = years_to_expiry(expiry, as_of, index)
     if years <= 0:
         return {"available": False, "reason": "contract_expired"}
-    rate, dividend = rate_bps / 10_000, dividend_bps / 10_000
-    current = Model(
-        underlying_spot, instrument["strike"], years, rate, dividend, cast(OptionType, kind)
+    assumptions = PricingAssumptions(
+        rate_bps / 10_000, dividend_bps / 10_000, dividend.get("upcoming_cash_dividends") or ()
     )
+    option_kind = cast(OptionType, kind)
+    current = build_model(underlying_spot, instrument["strike"], years, assumptions, option_kind)
     iv = implied_volatility(current, float(last_price_paisa), 5.0)
     if iv is None:
         return {"available": False, "reason": "implied_volatility_unavailable"}
     results = []
-    option_kind = cast(OptionType, kind)
     for b in bumps:
         bumped_spot = round(underlying_spot * (1 + b / 100))
-        bumped = Model(bumped_spot, instrument["strike"], years, rate, dividend, option_kind)
+        bumped = build_model(bumped_spot, instrument["strike"], years, assumptions, option_kind)
         projected = round(bumped.price(iv))
         results.append(
             {
@@ -159,7 +171,15 @@ async def risk_scenarios(
         "underlying_symbol": underlying_symbol,
         "underlying_spot_paisa": underlying_spot,
         "implied_volatility_pct": round(iv * 100, 2),
-        "assumptions": {"rate_bps": rate_bps, "dividend_bps": dividend_bps},
+        "assumptions": {
+            "rate_bps": rate_bps,
+            "rate_source": rate.get("source"),
+            "rate_effective_date": rate.get("effective_date"),
+            "dividend_bps": dividend_bps,
+            "dividend_source": dividend.get("source"),
+            "dividend_effective_date": dividend.get("effective_date") or dividend.get("as_of_date"),
+            "cash_dividends_used": bool(assumptions.cash_dividends),
+        },
         "bumps": results,
     }
 

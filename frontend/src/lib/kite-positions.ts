@@ -92,21 +92,63 @@ export type RiskScenarioBump = {
   projectedPremiumPaisa: number | null;
 };
 
+// Present only for basis "black_scholes": the shared assumptions service's resolved
+// rate (RBI 91-day T-bill) and dividend (per underlying — never a global default).
+export type PricingAssumptions = {
+  rateBps: number | null;
+  rateSource: string | null;
+  rateEffectiveDate: string | null;
+  dividendBps: number | null;
+  dividendSource: string | null;
+  dividendEffectiveDate: string | null;
+  cashDividendsUsed: boolean;
+};
+
 export type RiskScenarios =
-  | { available: false; reason: string }
+  | {
+      available: false;
+      reason: string;
+      rateUnavailableReason: string | null;
+      dividendUnavailableReason: string | null;
+    }
   | {
       available: true;
       basis: "linear" | "black_scholes";
       underlyingSymbol: string | null;
       underlyingSpotPaisa: number | null;
       impliedVolatilityPct: number | null;
+      assumptions: PricingAssumptions | null;
       bumps: RiskScenarioBump[];
     };
+
+function pricingAssumptions(v: unknown): PricingAssumptions {
+  const r = rec(v, "risk_scenarios.assumptions");
+  return {
+    rateBps: optInt(r.rate_bps, "assumptions.rate_bps"),
+    rateSource: optStr(r.rate_source, "assumptions.rate_source"),
+    rateEffectiveDate: optStr(r.rate_effective_date, "assumptions.rate_effective_date"),
+    dividendBps: optInt(r.dividend_bps, "assumptions.dividend_bps"),
+    dividendSource: optStr(r.dividend_source, "assumptions.dividend_source"),
+    dividendEffectiveDate: optStr(r.dividend_effective_date, "assumptions.dividend_effective_date"),
+    cashDividendsUsed: r.cash_dividends_used === true,
+  };
+}
 
 function riskScenarios(v: unknown): RiskScenarios {
   const r = rec(v, "risk_scenarios");
   if (r.available === false) {
-    return { available: false, reason: str(r.reason, "risk_scenarios.reason") };
+    return {
+      available: false,
+      reason: str(r.reason, "risk_scenarios.reason"),
+      rateUnavailableReason: optStr(
+        r.rate_unavailable_reason,
+        "risk_scenarios.rate_unavailable_reason",
+      ),
+      dividendUnavailableReason: optStr(
+        r.dividend_unavailable_reason,
+        "risk_scenarios.dividend_unavailable_reason",
+      ),
+    };
   }
   if (r.available !== true) return fail("risk_scenarios.available");
   const basis = str(r.basis, "risk_scenarios.basis");
@@ -131,6 +173,7 @@ function riskScenarios(v: unknown): RiskScenarios {
     underlyingSymbol: optStr(r.underlying_symbol, "risk_scenarios.underlying_symbol"),
     underlyingSpotPaisa: optInt(r.underlying_spot_paisa, "risk_scenarios.underlying_spot_paisa"),
     impliedVolatilityPct: optNum(r.implied_volatility_pct, "risk_scenarios.implied_volatility_pct"),
+    assumptions: r.assumptions === undefined ? null : pricingAssumptions(r.assumptions),
     bumps,
   };
 }

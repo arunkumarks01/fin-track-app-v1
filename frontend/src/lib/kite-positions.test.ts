@@ -115,6 +115,7 @@ describe("parseKitePositions", () => {
       underlyingSymbol: null,
       underlyingSpotPaisa: null,
       impliedVolatilityPct: null,
+      assumptions: null,
       bumps: [{ changePct: -5, pnlChangePaisa: -12500, projectedPremiumPaisa: null }],
     });
     expect(result.riskSummary?.state).toBe("warning");
@@ -130,6 +131,8 @@ describe("parseKitePositions", () => {
           risk_scenarios: {
             available: false,
             reason: "rate_or_dividend_assumption_not_configured",
+            rate_unavailable_reason: null,
+            dividend_unavailable_reason: "missing_coverage",
           },
         },
       ],
@@ -139,6 +142,57 @@ describe("parseKitePositions", () => {
     expect(result.net[0]!.riskScenarios).toEqual({
       available: false,
       reason: "rate_or_dividend_assumption_not_configured",
+      rateUnavailableReason: null,
+      dividendUnavailableReason: "missing_coverage",
+    });
+  });
+
+  it("parses the resolved rate/dividend assumptions behind a Black-Scholes scenario", () => {
+    const result = parseKitePositions({
+      status: "ok",
+      net: [
+        {
+          ...POSITION,
+          risk_scenarios: {
+            available: true,
+            basis: "black_scholes",
+            underlying_symbol: "NSE:RELIANCE",
+            underlying_spot_paisa: 252000_00,
+            implied_volatility_pct: 24.5,
+            assumptions: {
+              rate_bps: 606,
+              rate_source: "config_fallback",
+              rate_effective_date: null,
+              dividend_bps: 198,
+              dividend_source: "corporate_actions_trailing",
+              dividend_effective_date: "2026-12-05",
+              cash_dividends_used: false,
+            },
+            bumps: [
+              { underlying_change_pct: 5, pnl_change_paisa: 9000, projected_premium_paisa: 9500 },
+            ],
+          },
+        },
+      ],
+      day: [],
+      generated_at: "2026-12-11T10:00:00+05:30",
+    });
+    expect(result.net[0]!.riskScenarios).toEqual({
+      available: true,
+      basis: "black_scholes",
+      underlyingSymbol: "NSE:RELIANCE",
+      underlyingSpotPaisa: 25200000,
+      impliedVolatilityPct: 24.5,
+      assumptions: {
+        rateBps: 606,
+        rateSource: "config_fallback",
+        rateEffectiveDate: null,
+        dividendBps: 198,
+        dividendSource: "corporate_actions_trailing",
+        dividendEffectiveDate: "2026-12-05",
+        cashDividendsUsed: false,
+      },
+      bumps: [{ changePct: 5, pnlChangePaisa: 9000, projectedPremiumPaisa: 9500 }],
     });
   });
 
